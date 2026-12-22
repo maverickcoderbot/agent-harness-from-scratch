@@ -1,6 +1,8 @@
 package harness;
 
+import harness.loop.AgentLoop;
 import harness.model.ClaudeClient;
+import harness.tools.BasicTools;
 import harness.model.Json;
 import harness.model.Message;
 import harness.model.ModelClient;
@@ -20,8 +22,16 @@ import java.util.List;
 public class Main {
     public static void main(String[] args) {
         Options o = Options.parse(args);
+        if (o.command.equals("run")) {
+            try {
+                new AgentLoop(o.model(), new BasicTools(), new Printer()).run(o.prompt);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+            return;
+        }
         if (!o.command.equals("chat")) {
-            System.err.println("usage: harness chat [options] \"prompt\"");
+            System.err.println("usage: harness chat|run [options] \"prompt\"");
             System.exit(2);
         }
         try {
