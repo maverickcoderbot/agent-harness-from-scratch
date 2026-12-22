@@ -6,6 +6,7 @@ import harness.model.ModelException;
 import harness.model.Reply;
 import harness.model.StreamListener;
 import harness.model.ToolCall;
+import harness.perm.Permissions;
 import harness.tools.ToolRegistry;
 import harness.tools.ToolResult;
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ public class AgentLoop {
     private final Limits limits;
     private final StreamListener stream;
     private final Consumer<String> log;
+    private Permissions permissions;                  // null = no gate (--no-permissions)
     private volatile boolean cancelled;
     private volatile Thread runner;
 
@@ -34,6 +36,11 @@ public class AgentLoop {
         this.limits = limits;
         this.stream = stream;
         this.log = log;
+    }
+
+    public AgentLoop withPermissions(Permissions p) {
+        this.permissions = p;
+        return this;
     }
 
     /** Called from the Ctrl-C handler: stop at the next safe point. */
@@ -47,7 +54,7 @@ public class AgentLoop {
         runner = Thread.currentThread();
         long start = System.currentTimeMillis();
         List<Message> messages = new ArrayList<>(List.of(Message.system(SYSTEM), Message.user(task)));
-        int turns = 0, in = 0, out = 0, calls = 0, errors = 0, invalid = 0;
+        int turns = 0, in = 0, out = 0, calls = 0, errors = 0, invalid = 0, blocked = 0;
         String last = "";
         StopReason stop;
         String detail = "";
@@ -74,6 +81,13 @@ public class AgentLoop {
             if (!reply.wantsTools()) { stop = StopReason.DONE; if (last.isBlank()) detail = "empty answer"; break; }
             for (ToolCall call : reply.toolCalls()) {
                 calls++;
+                String refusal = permissions == null ? null : permissions.refusal(call);
+                if (refusal != null) {
+                    blocked++;
+                    log.accept("  -> " + call.name() + " " + call.args() + "  => " + refusal);
+                    messages.add(Message.toolResult(call, refusal));
+                    continue;
+                }
                 ToolResult result = tools.call(call);
                 if (result.error()) errors++;
                 if (result.invalid()) invalid++;
@@ -86,7 +100,7 @@ public class AgentLoop {
         }
         runner = null;
         Thread.interrupted();                       // clear a late Ctrl-C interrupt
-        return new Result(stop, detail, turns, in, out, calls, errors, invalid, System.currentTimeMillis() - start, last);
+        return new Result(stop, detail, turns, in, out, calls, errors, invalid, blocked, System.currentTimeMillis() - start, last);
     }
 
     static String preview(String result) {

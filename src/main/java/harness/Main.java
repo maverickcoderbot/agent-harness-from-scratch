@@ -6,6 +6,9 @@ import harness.loop.Result;
 import harness.loop.StopReason;
 import sun.misc.Signal;
 import harness.model.ClaudeClient;
+import harness.perm.Approver;
+import harness.perm.PermissionPolicy;
+import harness.perm.Permissions;
 import harness.sandbox.ProcessRunner;
 import harness.sandbox.Workspace;
 import harness.tools.ToolRegistry;
@@ -34,6 +37,7 @@ public class Main {
             Printer printer = new Printer();
             AgentLoop loop = new AgentLoop(o.model(), o.tools(), new Limits(o.maxTurns, o.maxTokens), printer,
                     line -> printer.log(line));
+            if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
             Signal.handle(new Signal("INT"), sig -> {
                 if (printer.ctrlC++ > 0) System.exit(130);           // second Ctrl-C: quit now
                 System.err.println("\n[Ctrl-C: stopping after the current step. Press again to quit now.]");
@@ -102,7 +106,8 @@ public class Main {
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
-        boolean toolDemo;
+        boolean toolDemo, noPermissions;
+        String config;
         String descriptions = "precise";
         Integer seed;
 
@@ -122,6 +127,8 @@ public class Main {
                     case "--seed" -> o.seed = Integer.parseInt(args[++i]);
                     case "--max-turns" -> o.maxTurns = Integer.parseInt(args[++i]);
                     case "--max-tokens" -> o.maxTokens = Integer.parseInt(args[++i]);
+                    case "--no-permissions" -> o.noPermissions = true;
+                    case "--config" -> o.config = args[++i];
                     case "--cmd-timeout" -> o.cmdTimeout = Integer.parseInt(args[++i]);
                     default -> rest.add(args[i]);
                 }
@@ -129,6 +136,25 @@ public class Main {
             o.command = rest.isEmpty() ? "" : rest.get(0);
             o.prompt = rest.size() > 1 ? rest.get(1) : "";
             return o;
+        }
+
+        /** Rules from harness.json: --config FILE, else the one next to the harness (outside the agent's folder). */
+        PermissionPolicy policy() {
+            Path file = config != null ? Path.of(config) : installDir().resolve("harness.json");
+            try {
+                return PermissionPolicy.from(Json.parse(java.nio.file.Files.readString(file)).path("permissions"));
+            } catch (IOException e) {
+                throw new IllegalStateException("cannot read permission rules from " + file + ": " + e.getMessage());
+            }
+        }
+
+        static Path installDir() {
+            try {
+                Path jar = Path.of(Main.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+                return jar.getParent().getParent();               // target/harness.jar -> the repo folder
+            } catch (Exception e) {
+                return Path.of("");
+            }
         }
 
         ToolRegistry tools() {

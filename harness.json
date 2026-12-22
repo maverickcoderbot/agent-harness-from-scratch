@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "default": "ask",
+    "allow": [
+      "list_files", "read_file", "edit_file", "write_file",
+      "run_bash(mvn -q test *)", "run_bash(mvn test *)", "run_bash(mvn -q compile *)",
+      "run_bash(ls *)", "run_bash(git status *)", "run_bash(git diff *)"
+    ],
+    "ask": [],
+    "deny": [
+      "run_bash(rm -rf *)", "run_bash(rm -fr *)", "run_bash(git push *)", "run_bash(sudo *)", "run_bash(curl *)"
+    ]
+  }
+}
