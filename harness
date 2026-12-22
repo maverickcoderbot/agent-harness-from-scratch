@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Runs the harness jar (build it first: mvn -q package).
+exec java -jar "$(dirname "$(readlink -f "$0")")/target/harness.jar" "$@"
