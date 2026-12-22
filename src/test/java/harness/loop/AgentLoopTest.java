@@ -76,4 +76,30 @@ class AgentLoopTest {
         assertEquals(StopReason.ERROR, r.stopReason());
         assertEquals("CONNECTION: down", r.detail());
     }
+
+    @Test
+    void contextFullMeansCompactAndTryAgain() {
+        int[] n = {0};
+        List<Integer> sizes = new ArrayList<>();
+        ModelClient model = (m, t, l) -> {
+            sizes.add(m.size());
+            n[0]++;
+            if (n[0] <= 4) return toolReply("list_files", "{\"dir\":\".\"}");
+            if (n[0] == 5) throw new ModelException(ModelException.Kind.CONTEXT_FULL, "HTTP 400: exceeds the available context size");
+            return new Reply("done", List.of(), new Usage(100, 10), "end");
+        };
+        ModelClient summarizer = (m, t, l) -> new Reply("- listed files 4 times", List.of(), new Usage(500, 20), "end");
+        ToolRegistry tools;
+        try {
+            tools = ToolRegistry.standard(new Workspace(Path.of("")), new ProcessRunner(Duration.ofSeconds(5), 5, 5));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Result r = new AgentLoop(model, tools, new Limits(10, 1_000_000), StreamListener.NONE, s -> {})
+                .withContext(null, new harness.context.Compactor(summarizer, 2)).run("task");
+        assertEquals(StopReason.DONE, r.stopReason());
+        assertEquals(1, r.compactions());
+        assertEquals(10, sizes.get(4));                 // refused: system, task, 4 x (call + result)
+        assertEquals(4, sizes.get(5));                  // after: system, task + summary, last call + result
+    }
 }

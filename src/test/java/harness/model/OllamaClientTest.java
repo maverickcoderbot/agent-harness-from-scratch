@@ -30,6 +30,20 @@ class OllamaClientTest {
     }
 
     @Test
+    void tooLongFailsLoudly() throws Exception {
+        String err = "{\"error\":\"request (7408 tokens) exceeds the available context size (4096 tokens), try increasing it\"}";
+        try (StubServer stub = new StubServer().reply(400, err, Map.of())) {
+            OllamaClient c = new OllamaClient(stub.uri(), "qwen3:14b", 4096, Duration.ofSeconds(5));
+            ModelException e = assertThrows(ModelException.class,
+                    () -> c.chat(List.of(Message.user("x")), List.of(), StreamListener.NONE));
+            assertEquals(ModelException.Kind.CONTEXT_FULL, e.kind());
+            JsonNode sent = Json.parse(stub.requests.get(0).body());
+            assertEquals(false, sent.path("truncate").asBoolean(true));     // don't drop old messages silently
+            assertEquals(false, sent.path("shift").asBoolean(true));        // don't drop old tokens while writing
+        }
+    }
+
+    @Test
     void streamThatStopsEarlyIsAConnectionError() throws Exception {
         String cut = TOOL_STREAM.lines().findFirst().orElseThrow() + "\n";
         try (StubServer stub = new StubServer().reply(200, cut, Map.of())) {

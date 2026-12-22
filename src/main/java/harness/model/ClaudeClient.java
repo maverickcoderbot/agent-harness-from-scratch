@@ -77,7 +77,8 @@ public class ClaudeClient implements ModelClient {
                     out = ev.path("usage").path("output_tokens").asInt(out);
                 }
                 case "message_stop" -> {
-                    String s = "end_turn".equals(stop) ? "end" : "max_tokens".equals(stop) ? "length" : stop;
+                    String s = "end_turn".equals(stop) ? "end" : "max_tokens".equals(stop)
+                            || "model_context_window_exceeded".equals(stop) ? "length" : stop;
                     return new Reply(text.toString(), calls, new Usage(in, out), s);
                 }
                 case "error" -> {

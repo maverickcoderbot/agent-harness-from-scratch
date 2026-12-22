@@ -44,6 +44,11 @@ public class OllamaClient implements ModelClient {
         Http.dump(request);
         try (Stream<String> stream = Http.postLines(url.resolve("/api/chat"), request, timeout)) {
             return read(stream.iterator(), listener);
+        } catch (ModelException e) {
+            if (e.kind() == ModelException.Kind.BAD_REQUEST && e.getMessage().contains("context")) {
+                throw new ModelException(ModelException.Kind.CONTEXT_FULL, e.getMessage());
+            }
+            throw e;
         }
     }
 
@@ -77,6 +82,7 @@ public class OllamaClient implements ModelClient {
     ObjectNode body(List<Message> messages, List<ToolSpec> tools) {
         ObjectNode body = Json.object().put("model", model).put("stream", true);
         if (think != null) body.put("think", think);
+        body.put("truncate", false).put("shift", false);   // too long: fail loudly, don't drop the start of the conversation
         ObjectNode options = body.putObject("options");
         if (numCtx > 0) options.put("num_ctx", numCtx);           // 0 = don't send it: the server's default
         if (seed != null) options.put("seed", seed);

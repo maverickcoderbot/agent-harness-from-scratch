@@ -4,7 +4,7 @@ import java.time.Duration;
 
 /** Every way a model call can fail, as one typed error. */
 public class ModelException extends Exception {
-    public enum Kind { CONNECTION, TIMEOUT, RATE_LIMIT, OVERLOADED, SERVER, BAD_REQUEST, AUTH, BAD_RESPONSE, CANCELLED }
+    public enum Kind { CONNECTION, TIMEOUT, RATE_LIMIT, OVERLOADED, SERVER, BAD_REQUEST, AUTH, BAD_RESPONSE, CANCELLED, CONTEXT_FULL }
 
     private final Kind kind;
     private final Duration retryAfter;
