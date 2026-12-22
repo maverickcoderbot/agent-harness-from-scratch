@@ -35,9 +35,18 @@ public class AgentLoop {
             if (!reply.wantsTools()) return;                       // no tool calls -> done
             for (ToolCall call : reply.toolCalls()) {
                 System.out.println("  -> " + call.name() + " " + call.args());
-                messages.add(Message.toolResult(call, tools.run(call)));
+                messages.add(Message.toolResult(call, runSafely(call)));
             }
         }
         System.out.println("Stopped: hit max iterations.");
+    }
+
+    /** A failing tool must not kill the agent: the error goes back to the model as the tool's result. */
+    String runSafely(ToolCall call) {
+        try {
+            return tools.run(call);
+        } catch (Exception e) {
+            return "ERROR: " + e;
+        }
     }
 }
