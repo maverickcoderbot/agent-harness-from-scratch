@@ -16,8 +16,14 @@ public class OllamaClient implements ModelClient {
     private final String model;
     private final int numCtx;
     private final Duration timeout;
+    private final Integer seed;
 
     public OllamaClient(URI url, String model, int numCtx, Duration timeout) {
+        this(url, model, numCtx, timeout, null);
+    }
+
+    public OllamaClient(URI url, String model, int numCtx, Duration timeout, Integer seed) {
+        this.seed = seed;
         this.url = url;
         this.model = model;
         this.numCtx = numCtx;
@@ -60,7 +66,8 @@ public class OllamaClient implements ModelClient {
 
     ObjectNode body(List<Message> messages, List<ToolSpec> tools) {
         ObjectNode body = Json.object().put("model", model).put("stream", true);
-        body.putObject("options").put("num_ctx", numCtx);
+        ObjectNode options = body.putObject("options").put("num_ctx", numCtx);
+        if (seed != null) options.put("seed", seed);
         ArrayNode msgs = body.putArray("messages");
         for (Message m : messages) {
             ObjectNode o = msgs.addObject().put("role", m.role()).put("content", m.text());

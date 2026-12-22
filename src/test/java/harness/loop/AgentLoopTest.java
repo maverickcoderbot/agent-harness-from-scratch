@@ -10,7 +10,8 @@ import harness.model.Reply;
 import harness.model.StreamListener;
 import harness.model.ToolCall;
 import harness.model.Usage;
-import harness.tools.BasicTools;
+import harness.tools.ToolRegistry;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -22,7 +23,7 @@ class AgentLoopTest {
     }
 
     static Result run(ModelClient model, Limits limits) {
-        return new AgentLoop(model, new BasicTools(), limits, StreamListener.NONE, s -> {}).run("task");
+        return new AgentLoop(model, ToolRegistry.standard(Path.of("").toAbsolutePath()), limits, StreamListener.NONE, s -> {}).run("task");
     }
 
     @Test
@@ -56,7 +57,7 @@ class AgentLoopTest {
         }, new Limits(5, 10_000));
         assertEquals(StopReason.DONE, r.stopReason());
         assertEquals(1, r.toolErrors());
-        assertTrue(seen.get(0).startsWith("ERROR: java.nio.file.NoSuchFileException"));
+        assertTrue(seen.get(0).startsWith("ERROR: no such file or directory"));
     }
 
     @Test

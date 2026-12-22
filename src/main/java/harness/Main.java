@@ -6,7 +6,8 @@ import harness.loop.Result;
 import harness.loop.StopReason;
 import sun.misc.Signal;
 import harness.model.ClaudeClient;
-import harness.tools.BasicTools;
+import harness.tools.ToolRegistry;
+import java.nio.file.Path;
 import harness.model.Json;
 import harness.model.Message;
 import harness.model.ModelClient;
@@ -28,7 +29,7 @@ public class Main {
         Options o = Options.parse(args);
         if (o.command.equals("run")) {
             Printer printer = new Printer();
-            AgentLoop loop = new AgentLoop(o.model(), new BasicTools(), new Limits(o.maxTurns, o.maxTokens), printer,
+            AgentLoop loop = new AgentLoop(o.model(), o.tools(), new Limits(o.maxTurns, o.maxTokens), printer,
                     line -> printer.log(line));
             Signal.handle(new Signal("INT"), sig -> {
                 if (printer.ctrlC++ > 0) System.exit(130);           // second Ctrl-C: quit now
@@ -99,6 +100,8 @@ public class Main {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000;
         boolean toolDemo;
+        String descriptions = "precise";
+        Integer seed;
 
         static Options parse(String[] args) {
             Options o = new Options();
@@ -112,6 +115,8 @@ public class Main {
                     case "--num-ctx" -> o.numCtx = Integer.parseInt(args[++i]);
                     case "--timeout" -> o.timeoutSec = Integer.parseInt(args[++i]);
                     case "--tool-demo" -> o.toolDemo = true;
+                    case "--descriptions" -> o.descriptions = args[++i];
+                    case "--seed" -> o.seed = Integer.parseInt(args[++i]);
                     case "--max-turns" -> o.maxTurns = Integer.parseInt(args[++i]);
                     case "--max-tokens" -> o.maxTokens = Integer.parseInt(args[++i]);
                     default -> rest.add(args[i]);
@@ -120,6 +125,11 @@ public class Main {
             o.command = rest.isEmpty() ? "" : rest.get(0);
             o.prompt = rest.size() > 1 ? rest.get(1) : "";
             return o;
+        }
+
+        ToolRegistry tools() {
+            ToolRegistry r = ToolRegistry.standard(Path.of("").toAbsolutePath());
+            return descriptions.equals("vague") ? r.vague() : r;
         }
 
         ModelClient model() {
@@ -134,7 +144,7 @@ public class Main {
                         modelName != null ? modelName : "claude-sonnet-5", 8192, timeout);
             } else {
                 String u = url != null ? url : "http://" + System.getenv().getOrDefault("OLLAMA_HOST", "127.0.0.1:11434");
-                base = new OllamaClient(URI.create(u), modelName != null ? modelName : "qwen3:14b", numCtx, timeout);
+                base = new OllamaClient(URI.create(u), modelName != null ? modelName : "qwen3:14b", numCtx, timeout, seed);
             }
             return new RetryingClient(base, retries, Duration.ofSeconds(1), msg -> System.err.println("\n" + msg));
         }

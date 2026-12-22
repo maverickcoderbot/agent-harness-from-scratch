@@ -6,7 +6,8 @@ import harness.model.ModelException;
 import harness.model.Reply;
 import harness.model.StreamListener;
 import harness.model.ToolCall;
-import harness.tools.BasicTools;
+import harness.tools.ToolRegistry;
+import harness.tools.ToolResult;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -20,14 +21,14 @@ public class AgentLoop {
             done and tests pass, stop and say what you did.""";
 
     private final ModelClient model;
-    private final BasicTools tools;
+    private final ToolRegistry tools;
     private final Limits limits;
     private final StreamListener stream;
     private final Consumer<String> log;
     private volatile boolean cancelled;
     private volatile Thread runner;
 
-    public AgentLoop(ModelClient model, BasicTools tools, Limits limits, StreamListener stream, Consumer<String> log) {
+    public AgentLoop(ModelClient model, ToolRegistry tools, Limits limits, StreamListener stream, Consumer<String> log) {
         this.model = model;
         this.tools = tools;
         this.limits = limits;
@@ -46,7 +47,7 @@ public class AgentLoop {
         runner = Thread.currentThread();
         long start = System.currentTimeMillis();
         List<Message> messages = new ArrayList<>(List.of(Message.system(SYSTEM), Message.user(task)));
-        int turns = 0, in = 0, out = 0, calls = 0, errors = 0;
+        int turns = 0, in = 0, out = 0, calls = 0, errors = 0, invalid = 0;
         String last = "";
         StopReason stop;
         String detail = "";
@@ -73,24 +74,16 @@ public class AgentLoop {
             if (!reply.wantsTools()) { stop = StopReason.DONE; if (last.isBlank()) detail = "empty answer"; break; }
             for (ToolCall call : reply.toolCalls()) {
                 calls++;
-                String result = runSafely(call);
-                if (result.startsWith("ERROR")) errors++;
-                log.accept("  -> " + call.name() + " " + call.args() + "  => " + preview(result));
-                messages.add(Message.toolResult(call, result));
+                ToolResult result = tools.call(call);
+                if (result.error()) errors++;
+                if (result.invalid()) invalid++;
+                log.accept("  -> " + call.name() + " " + call.args() + "  => " + preview(result.text()));
+                messages.add(Message.toolResult(call, result.text()));
             }
         }
         runner = null;
         Thread.interrupted();                       // clear a late Ctrl-C interrupt
-        return new Result(stop, detail, turns, in, out, calls, errors, System.currentTimeMillis() - start, last);
-    }
-
-    /** A failing tool must not kill the agent: the error goes back to the model as the tool's result. */
-    String runSafely(ToolCall call) {
-        try {
-            return tools.run(call);
-        } catch (Exception e) {
-            return "ERROR: " + e;
-        }
+        return new Result(stop, detail, turns, in, out, calls, errors, invalid, System.currentTimeMillis() - start, last);
     }
 
     static String preview(String result) {
