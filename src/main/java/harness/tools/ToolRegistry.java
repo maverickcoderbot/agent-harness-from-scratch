@@ -29,6 +29,12 @@ public class ToolRegistry {
                 new WriteFile(seen), new RunBash(runner));
     }
 
+    /** Adds one more tool (Part 8: remember). */
+    public ToolRegistry with(Tool t) {
+        tools.put(t.name(), t);
+        return this;
+    }
+
     public List<ToolSpec> specs() {
         return tools.values().stream().map(t -> new ToolSpec(t.name(), t.description(), t.schema())).toList();
     }

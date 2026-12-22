@@ -10,6 +10,7 @@ import harness.model.Reply;
 import harness.model.StreamListener;
 import harness.model.ToolCall;
 import harness.perm.Permissions;
+import harness.session.SessionStore;
 import harness.tools.ToolRegistry;
 import harness.tools.ToolResult;
 import java.nio.file.Path;
@@ -28,6 +29,7 @@ public class AgentLoop {
     private String system = new PromptBuilder(Path.of("")).build();
     private TokenBudget budget;                       // null = no gauge (window unknown)
     private Compactor compactor;                      // null = never compact (--no-compaction)
+    private SessionStore.Writer session;              // null = nothing saved (--no-session)
     private volatile boolean cancelled;
     private volatile Thread runner;
 
@@ -60,6 +62,11 @@ public class AgentLoop {
         return this;
     }
 
+    public AgentLoop withSession(SessionStore.Writer session) {
+        this.session = session;
+        return this;
+    }
+
     /** Called from the Ctrl-C handler: stop at the next safe point. */
     public void cancel() {
         cancelled = true;
@@ -68,13 +75,26 @@ public class AgentLoop {
     }
 
     public Result run(String task) {
-        return loop(new ArrayList<>(List.of(Message.system(system), Message.user(task))));
+        messages = new ArrayList<>();
+        add(Message.system(system));
+        add(Message.user(task));
+        return loop();
     }
 
-    Result loop(List<Message> start) {
+    /** Continues a loaded conversation (already repaired by Resume). */
+    public Result resume(List<Message> history) {
+        messages = new ArrayList<>(history);
+        return loop();
+    }
+
+    private void add(Message m) {
+        messages.add(m);
+        if (session != null) session.message(m);     // on disk before we go on: a crash loses nothing before this line
+    }
+
+    Result loop() {
         runner = Thread.currentThread();
         long t0 = System.currentTimeMillis();
-        messages = start;
         String last = "";
         StopReason stop;
         String detail = "";
@@ -108,14 +128,16 @@ public class AgentLoop {
                 break;
             }
             added = reply.text().length() + reply.toolCalls().toString().length();
-            messages.add(Message.assistant(reply.text(), reply.toolCalls()));
+            add(Message.assistant(reply.text(), reply.toolCalls()));
             if (!reply.wantsTools()) { stop = StopReason.DONE; if (last.isBlank()) detail = "empty answer"; break; }
             for (ToolCall call : reply.toolCalls()) runTool(call);
         }
         runner = null;
         Thread.interrupted();                       // clear a late Ctrl-C interrupt
-        return new Result(stop, detail, turns, in, out, calls, errors, invalid, blocked,
+        Result r = new Result(stop, detail, turns, in, out, calls, errors, invalid, blocked,
                 compactions, System.currentTimeMillis() - t0, last);
+        if (session != null) session.event("stop", r.summary());
+        return r;
     }
 
     private void runTool(ToolCall call) {
@@ -138,7 +160,7 @@ public class AgentLoop {
     }
 
     private void addResult(ToolCall call, String text) {
-        messages.add(Message.toolResult(call, text));
+        add(Message.toolResult(call, text));
         added += text.length();
     }
 
@@ -172,6 +194,7 @@ public class AgentLoop {
                 return false;
             }
             messages = new ArrayList<>(c.messages());
+            if (session != null) session.compacted(messages);
             compactions++;
             in += c.inputTokens();
             out += c.outputTokens();

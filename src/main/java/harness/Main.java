@@ -10,6 +10,9 @@ import harness.loop.StopReason;
 import sun.misc.Signal;
 import harness.model.ClaudeClient;
 import harness.perm.Approver;
+import harness.session.MemoryTool;
+import harness.session.Resume;
+import harness.session.SessionStore;
 import harness.perm.PermissionPolicy;
 import harness.perm.Permissions;
 import harness.sandbox.ProcessRunner;
@@ -36,29 +39,29 @@ import java.util.List;
 public class Main {
     public static void main(String[] args) {
         Options o = Options.parse(args);
-        if (o.command.equals("run")) {
-            Printer printer = new Printer();
-            AgentLoop loop = new AgentLoop(o.model(), o.tools(), new Limits(o.maxTurns, o.maxTokens), printer,
-                    line -> printer.log(line));
-            if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
-            String system = new PromptBuilder(Path.of("")).build();
-            loop.withSystem(system);
-            TokenBudget budget = o.window() > 0 ? new TokenBudget(o.window(), o.compactAt) : null;
-            loop.withContext(budget, o.noCompaction || budget == null ? null : new Compactor(o.summarizer(), o.keepLast));
-            printer.log(String.format("[system prompt: %,d characters | num_ctx %s | compaction %s]", system.length(),
-                    o.numCtx > 0 ? String.format("%,d", o.numCtx) : "not sent (server default)",
-                    o.noCompaction || budget == null ? "off" : "at " + Math.round(o.compactAt * 100) + "%, keep last " + o.keepLast));
-            Signal.handle(new Signal("INT"), sig -> {
-                if (printer.ctrlC++ > 0) System.exit(130);           // second Ctrl-C: quit now
-                System.err.println("\n[Ctrl-C: stopping after the current step. Press again to quit now.]");
-                loop.cancel();
-            });
-            Result result = loop.run(o.prompt);
-            System.out.println("\n" + result.summary());
-            System.exit(result.stopReason() == StopReason.DONE ? 0 : 1);
+        switch (o.command) {
+            case "run", "resume" -> System.exit(agent(o));
+            case "remember" -> {                                   // the person writes memory, not the model
+                try {
+                    System.out.println(new MemoryTool().run(Json.object().put("note", o.prompt), new Workspace(Path.of(""))));
+                    System.exit(0);
+                } catch (Exception e) {
+                    System.err.println("not saved: " + e.getMessage());
+                    System.exit(1);
+                }
+            }
+            case "sessions" -> {
+                try {
+                    o.sessions().list().forEach(System.out::println);
+                } catch (IOException e) {
+                    System.err.println(e.getMessage());
+                }
+                System.exit(0);
+            }
+            default -> { }
         }
         if (!o.command.equals("chat")) {
-            System.err.println("usage: harness chat|run [options] \"prompt\"");
+            System.err.println("usage: harness run [options] \"task\" | resume ID [\"message\"] | sessions | remember \"note\" | chat \"prompt\"");
             System.exit(2);
         }
         try {
@@ -75,6 +78,76 @@ public class Main {
             System.err.println("\nmodel error: " + e);
             System.exit(1);
         }
+    }
+
+    /** run: a new session. resume: load one, repair it, go on. Returns the exit code. */
+    static int agent(Options o) {
+        Printer printer = new Printer();
+        Path here = Path.of("");
+        AgentLoop loop = new AgentLoop(o.model(), o.tools(), new Limits(o.maxTurns, o.maxTokens), printer,
+                line -> printer.log(line));
+        if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
+        String memory = o.noMemory ? "" : MemoryTool.block(here);
+        String system = new PromptBuilder(here).with(memory).build();
+        loop.withSystem(system);
+        if (!memory.isEmpty()) {
+            printer.log(String.format("[memory: %d lines, %,d characters from %s]", memory.lines().count() - 1,
+                    memory.length(), MemoryTool.FILE));
+        }
+        TokenBudget budget = o.window() > 0 ? new TokenBudget(o.window(), o.compactAt) : null;
+        loop.withContext(budget, o.noCompaction || budget == null ? null : new Compactor(o.summarizer(), o.keepLast));
+        printer.log(String.format("[system prompt: %,d characters | num_ctx %s | compaction %s]", system.length(),
+                o.numCtx > 0 ? String.format("%,d", o.numCtx) : "not sent (server default)",
+                o.noCompaction || budget == null ? "off" : "at " + Math.round(o.compactAt * 100) + "%, keep last " + o.keepLast));
+        Signal.handle(new Signal("INT"), sig -> {
+            if (printer.ctrlC++ > 0) System.exit(130);           // second Ctrl-C: quit now
+            System.err.println("\n[Ctrl-C: stopping after the current step. Press again to quit now.]");
+            loop.cancel();
+        });
+        SessionStore store = o.sessions();
+        Result result;
+        if (o.command.equals("run")) {
+            if (!o.noSession) {
+                SessionStore.Writer w = store.create(o.prompt, here);
+                printer.log("[session " + w.id + " -> " + tilde(w.file()) + "]");
+                loop.withSession(w);
+            }
+            result = loop.run(o.prompt);
+        } else {
+            SessionStore.Session s;
+            try {
+                s = store.load(o.prompt);
+            } catch (IOException e) {
+                System.err.println(e.getMessage());
+                return 2;
+            }
+            if (!s.cwd().equals(here.toAbsolutePath().normalize().toString())) {
+                System.err.println("session " + s.id() + " was started in " + tilde(Path.of(s.cwd())) + ": cd there first");
+                return 2;
+            }
+            if (Resume.finished(s.messages()) && o.message == null) {
+                System.err.println("session " + s.id() + " already ended with an answer. Add a message: harness resume " + s.id() + " \"...\"");
+                return 2;
+            }
+            int loaded = s.messages().size();
+            List<Message> added = Resume.repair(s.messages(), system, o.message);
+            SessionStore.Writer w = store.append(s.id());
+            w.event("resume", loaded + " messages loaded");
+            added.forEach(w::message);
+            long notRun = added.stream().filter(m -> m.role().equals("tool")).count();
+            printer.log(String.format("[resumed session %s: %d messages loaded%s]", s.id(), loaded,
+                    notRun > 0 ? ", " + notRun + " unfinished tool call(s) marked as not run" : ""));
+            result = loop.withSession(w).resume(s.messages());
+        }
+        System.out.println("\n" + result.summary());
+        return result.stopReason() == StopReason.DONE ? 0 : 1;
+    }
+
+    /** Paths on screen: the home folder as ~. */
+    static String tilde(Path p) {
+        String home = System.getProperty("user.home");
+        String s = p.toAbsolutePath().normalize().toString();
+        return s.startsWith(home) ? "~" + s.substring(home.length()) : s;
     }
 
     /** Streams the answer to the terminal; thinking is shown once per turn as a grey marker. */
@@ -116,7 +189,8 @@ public class Main {
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
-        boolean toolDemo, noPermissions, noCompaction;
+        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory;
+        String message;
         double compactAt = 0.75;
         int keepLast = 6, window = -1;
         String config;
@@ -146,11 +220,14 @@ public class Main {
                     case "--compact-at" -> o.compactAt = Double.parseDouble(args[++i]);
                     case "--keep-last" -> o.keepLast = Integer.parseInt(args[++i]);
                     case "--window" -> o.window = Integer.parseInt(args[++i]);
+                    case "--no-session" -> o.noSession = true;
+                    case "--no-memory" -> o.noMemory = true;
                     default -> rest.add(args[i]);
                 }
             }
             o.command = rest.isEmpty() ? "" : rest.get(0);
-            o.prompt = rest.size() > 1 ? rest.get(1) : "";
+            o.prompt = rest.size() > 1 ? rest.get(1) : "";            // run: the task; resume: the session id
+            o.message = rest.size() > 2 ? rest.get(2) : null;         // resume: an optional new message
             return o;
         }
 
@@ -173,6 +250,12 @@ public class Main {
             }
         }
 
+        /** Session files: $HARNESS_HOME/sessions, default ~/.harness/sessions (outside the project). */
+        SessionStore sessions() {
+            String home = System.getenv().getOrDefault("HARNESS_HOME", System.getProperty("user.home") + "/.harness");
+            return new SessionStore(Path.of(home, "sessions"));
+        }
+
         ToolRegistry tools() {
             Workspace ws;
             try {
@@ -182,7 +265,8 @@ public class Main {
             }
             ProcessRunner runner = new ProcessRunner(Duration.ofSeconds(cmdTimeout), 60, 60);
             ToolRegistry r = ToolRegistry.standard(ws, runner);
-            return descriptions.equals("vague") ? r.vague() : r;
+            if (descriptions.equals("vague")) r = r.vague();
+            return noMemory ? r : r.with(new MemoryTool());
         }
 
         /** The context window the budget works with: --window, else num_ctx (0 = unknown: no gauge, no compaction). */
