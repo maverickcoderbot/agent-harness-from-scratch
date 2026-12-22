@@ -1,5 +1,8 @@
 package harness.loop;
 
+import harness.context.Compactor;
+import harness.context.PromptBuilder;
+import harness.context.TokenBudget;
 import harness.model.Message;
 import harness.model.ModelClient;
 import harness.model.ModelException;
@@ -15,18 +18,15 @@ import java.util.function.Consumer;
 
 /** The loop, done right: explicit stop reasons, turn + token limits, Ctrl-C, tool errors as results. */
 public class AgentLoop {
-    static final String SYSTEM = """
-            You are a coding assistant working in the current project directory. \
-            Use the tools to list, read, and edit files and run commands to complete \
-            the user's task. Make the smallest change that works. When the task is \
-            done and tests pass, stop and say what you did.""";
-
     private final ModelClient model;
     private final ToolRegistry tools;
     private final Limits limits;
     private final StreamListener stream;
     private final Consumer<String> log;
     private Permissions permissions;                  // null = no gate (--no-permissions)
+    private String system = new PromptBuilder(java.nio.file.Path.of("")).build();
+    private TokenBudget budget;                       // null = no gauge (window unknown)
+    private Compactor compactor;                      // null = never compact (--no-compaction)
     private volatile boolean cancelled;
     private volatile Thread runner;
 
@@ -43,6 +43,17 @@ public class AgentLoop {
         return this;
     }
 
+    public AgentLoop withSystem(String systemPrompt) {
+        this.system = systemPrompt;
+        return this;
+    }
+
+    public AgentLoop withContext(TokenBudget budget, Compactor compactor) {
+        this.budget = budget;
+        this.compactor = compactor;
+        return this;
+    }
+
     /** Called from the Ctrl-C handler: stop at the next safe point. */
     public void cancel() {
         cancelled = true;
@@ -53,8 +64,9 @@ public class AgentLoop {
     public Result run(String task) {
         runner = Thread.currentThread();
         long start = System.currentTimeMillis();
-        List<Message> messages = new ArrayList<>(List.of(Message.system(SYSTEM), Message.user(task)));
-        int turns = 0, in = 0, out = 0, calls = 0, errors = 0, invalid = 0, blocked = 0;
+        List<Message> messages = new ArrayList<>(List.of(Message.system(system), Message.user(task)));
+        int turns = 0, in = 0, out = 0, calls = 0, errors = 0, invalid = 0, blocked = 0, compactions = 0;
+        int lastIn = 0, added = 0, estimateBefore = 0;  // added = characters appended since the last model call
         String last = "";
         StopReason stop;
         String detail = "";
@@ -64,6 +76,20 @@ public class AgentLoop {
             if (in + out >= limits.maxTokens()) { stop = StopReason.BUDGET; detail = String.format("%,d token limit", limits.maxTokens()); break; }
             Reply reply;
             try {
+                if (compactor != null && budget != null && lastIn > 0 && budget.nearLimit(budget.nextPrompt(lastIn, added))) {
+                    estimateBefore = budget.nextPrompt(lastIn, added);
+                    Compactor.Outcome c = compactor.compact(messages);
+                    if (c != null) {
+                        messages = new ArrayList<>(c.messages());
+                        compactions++;
+                        in += c.inputTokens();
+                        out += c.outputTokens();
+                        log.accept(String.format("[compacting: next prompt ~%,d tokens (estimate) >= %d%% of %,d. "
+                                + "%d old messages -> a %,d-character summary (%.1f s); kept the last %d messages]",
+                                estimateBefore, Math.round(budget.compactAt() * 100), budget.window(), c.summarized(),
+                                c.summary().length(), c.millis() / 1000.0, messages.size() - 2));
+                    }
+                }
                 reply = model.chat(messages, tools.specs(), stream);
             } catch (ModelException e) {
                 if (e.kind() == ModelException.Kind.CANCELLED || cancelled) { stop = StopReason.CANCELLED; break; }
@@ -75,8 +101,24 @@ public class AgentLoop {
             in += reply.usage().inputTokens();
             out += reply.usage().outputTokens();
             last = reply.text();
-            log.accept(String.format("[turn %d: %,d in, %,d out, model stop: %s | total %,d tokens]",
-                    turns, reply.usage().inputTokens(), reply.usage().outputTokens(), reply.stopReason(), in + out));
+            int prompt = reply.usage().inputTokens();
+            log.accept(String.format("[turn %d: %,d in, %,d out, model stop: %s%s | total %,d tokens]",
+                    turns, prompt, reply.usage().outputTokens(), reply.stopReason(),
+                    budget == null ? "" : " | " + budget.gauge(prompt), in + out));
+            if (estimateBefore > 0) {
+                log.accept(String.format("[after compaction: prompt ~%,d -> %,d tokens]", estimateBefore, prompt));
+                estimateBefore = 0;
+            } else if (prompt < lastIn) {                // the conversation only grows: a smaller prompt means it was cut
+                log.accept(String.format("[WARNING: the model saw %,d tokens, fewer than last turn (%,d), but the "
+                        + "conversation only grew. The server cut the start of it: system prompt and task first.]", prompt, lastIn));
+            }
+            if (budget != null && prompt + reply.usage().outputTokens() > budget.window()) {
+                log.accept(String.format("[WARNING: prompt + reply = %,d tokens, more than the %,d-token window. The server "
+                        + "dropped the oldest part while the model was writing (thinking counts too).]",
+                        prompt + reply.usage().outputTokens(), budget.window()));
+            }
+            lastIn = prompt;
+            added = reply.text().length() + reply.toolCalls().toString().length();
             messages.add(Message.assistant(reply.text(), reply.toolCalls()));
             if (!reply.wantsTools()) { stop = StopReason.DONE; if (last.isBlank()) detail = "empty answer"; break; }
             for (ToolCall call : reply.toolCalls()) {
@@ -86,6 +128,7 @@ public class AgentLoop {
                     blocked++;
                     log.accept("  -> " + call.name() + " " + call.args() + "  => " + refusal);
                     messages.add(Message.toolResult(call, refusal));
+                    added += refusal.length();
                     continue;
                 }
                 ToolResult result = tools.call(call);
@@ -96,11 +139,13 @@ public class AgentLoop {
                     result.text().lines().skip(1).forEach(l -> log.accept("     " + l));
                 }
                 messages.add(Message.toolResult(call, result.text()));
+                added += result.text().length();
             }
         }
         runner = null;
         Thread.interrupted();                       // clear a late Ctrl-C interrupt
-        return new Result(stop, detail, turns, in, out, calls, errors, invalid, blocked, System.currentTimeMillis() - start, last);
+        return new Result(stop, detail, turns, in, out, calls, errors, invalid, blocked,
+                compactions, System.currentTimeMillis() - start, last);
     }
 
     static String preview(String result) {

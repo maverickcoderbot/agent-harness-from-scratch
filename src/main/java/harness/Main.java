@@ -1,5 +1,8 @@
 package harness;
 
+import harness.context.Compactor;
+import harness.context.PromptBuilder;
+import harness.context.TokenBudget;
 import harness.loop.AgentLoop;
 import harness.loop.Limits;
 import harness.loop.Result;
@@ -38,6 +41,13 @@ public class Main {
             AgentLoop loop = new AgentLoop(o.model(), o.tools(), new Limits(o.maxTurns, o.maxTokens), printer,
                     line -> printer.log(line));
             if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
+            String system = new PromptBuilder(Path.of("")).build();
+            loop.withSystem(system);
+            TokenBudget budget = o.window() > 0 ? new TokenBudget(o.window(), o.compactAt) : null;
+            loop.withContext(budget, o.noCompaction || budget == null ? null : new Compactor(o.summarizer(), o.keepLast));
+            printer.log(String.format("[system prompt: %,d characters | num_ctx %s | compaction %s]", system.length(),
+                    o.numCtx > 0 ? String.format("%,d", o.numCtx) : "not sent (server default)",
+                    o.noCompaction || budget == null ? "off" : "at " + Math.round(o.compactAt * 100) + "%, keep last " + o.keepLast));
             Signal.handle(new Signal("INT"), sig -> {
                 if (printer.ctrlC++ > 0) System.exit(130);           // second Ctrl-C: quit now
                 System.err.println("\n[Ctrl-C: stopping after the current step. Press again to quit now.]");
@@ -106,7 +116,9 @@ public class Main {
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
-        boolean toolDemo, noPermissions;
+        boolean toolDemo, noPermissions, noCompaction;
+        double compactAt = 0.75;
+        int keepLast = 6, window = -1;
         String config;
         String descriptions = "precise";
         Integer seed;
@@ -130,6 +142,10 @@ public class Main {
                     case "--no-permissions" -> o.noPermissions = true;
                     case "--config" -> o.config = args[++i];
                     case "--cmd-timeout" -> o.cmdTimeout = Integer.parseInt(args[++i]);
+                    case "--no-compaction" -> o.noCompaction = true;
+                    case "--compact-at" -> o.compactAt = Double.parseDouble(args[++i]);
+                    case "--keep-last" -> o.keepLast = Integer.parseInt(args[++i]);
+                    case "--window" -> o.window = Integer.parseInt(args[++i]);
                     default -> rest.add(args[i]);
                 }
             }
@@ -169,7 +185,19 @@ public class Main {
             return descriptions.equals("vague") ? r.vague() : r;
         }
 
-        ModelClient model() {
+        /** The context window the budget works with: --window, else num_ctx (0 = unknown: no gauge, no compaction). */
+        int window() { return window >= 0 ? window : numCtx; }
+
+        ModelClient model() { return retrying(base(false)); }
+
+        /** The model that writes compaction summaries: the same one, without thinking. */
+        ModelClient summarizer() { return retrying(base(true)); }
+
+        ModelClient retrying(ModelClient base) {
+            return new RetryingClient(base, retries, Duration.ofSeconds(1), msg -> System.err.println("\n" + msg));
+        }
+
+        ModelClient base(boolean noThinking) {
             Duration timeout = Duration.ofSeconds(timeoutSec);
             ModelClient base;
             if (backend.equals("claude")) {
@@ -181,9 +209,10 @@ public class Main {
                         modelName != null ? modelName : "claude-sonnet-5", 8192, timeout);
             } else {
                 String u = url != null ? url : "http://" + System.getenv().getOrDefault("OLLAMA_HOST", "127.0.0.1:11434");
-                base = new OllamaClient(URI.create(u), modelName != null ? modelName : "qwen3:14b", numCtx, timeout, seed);
+                OllamaClient c = new OllamaClient(URI.create(u), modelName != null ? modelName : "qwen3:14b", numCtx, timeout, seed);
+                base = noThinking ? c.withoutThinking() : c;
             }
-            return new RetryingClient(base, retries, Duration.ofSeconds(1), msg -> System.err.println("\n" + msg));
+            return base;
         }
     }
 }

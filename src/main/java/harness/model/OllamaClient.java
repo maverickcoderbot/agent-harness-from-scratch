@@ -17,6 +17,7 @@ public class OllamaClient implements ModelClient {
     private final int numCtx;
     private final Duration timeout;
     private final Integer seed;
+    private Boolean think;                            // null = the model's default (qwen3: thinks)
 
     public OllamaClient(URI url, String model, int numCtx, Duration timeout) {
         this(url, model, numCtx, timeout, null);
@@ -30,9 +31,18 @@ public class OllamaClient implements ModelClient {
         this.timeout = timeout;
     }
 
+    /** A copy that asks for no thinking output (used for summaries: faster, and thinking can't fill the window). */
+    public OllamaClient withoutThinking() {
+        OllamaClient c = new OllamaClient(url, model, numCtx, timeout, seed);
+        c.think = false;
+        return c;
+    }
+
     @Override
     public Reply chat(List<Message> messages, List<ToolSpec> tools, StreamListener listener) throws ModelException {
-        try (Stream<String> stream = Http.postLines(url.resolve("/api/chat"), body(messages, tools).toString(), timeout)) {
+        String request = body(messages, tools).toString();
+        Http.dump(request);
+        try (Stream<String> stream = Http.postLines(url.resolve("/api/chat"), request, timeout)) {
             return read(stream.iterator(), listener);
         }
     }
@@ -66,7 +76,9 @@ public class OllamaClient implements ModelClient {
 
     ObjectNode body(List<Message> messages, List<ToolSpec> tools) {
         ObjectNode body = Json.object().put("model", model).put("stream", true);
-        ObjectNode options = body.putObject("options").put("num_ctx", numCtx);
+        if (think != null) body.put("think", think);
+        ObjectNode options = body.putObject("options");
+        if (numCtx > 0) options.put("num_ctx", numCtx);           // 0 = don't send it: the server's default
         if (seed != null) options.put("seed", seed);
         ArrayNode msgs = body.putArray("messages");
         for (Message m : messages) {

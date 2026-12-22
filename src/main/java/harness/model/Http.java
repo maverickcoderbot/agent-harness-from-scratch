@@ -49,6 +49,20 @@ final class Http {
         return resp.body();
     }
 
+    private static int dumped;
+
+    /** HARNESS_DUMP=folder: save every request body as request-N.json, to see exactly what is sent. */
+    static void dump(String json) {
+        String dir = System.getenv("HARNESS_DUMP");
+        if (dir == null) return;
+        try {
+            java.nio.file.Path d = java.nio.file.Files.createDirectories(java.nio.file.Path.of(dir));
+            java.nio.file.Files.writeString(d.resolve(String.format("request-%02d.json", ++dumped)), json);
+        } catch (IOException e) {
+            System.err.println("HARNESS_DUMP: " + e.getMessage());
+        }
+    }
+
     /** Next line, or null at the end; a dropped connection becomes a CONNECTION error, Ctrl-C a CANCELLED one. */
     static String next(Iterator<String> lines) throws ModelException {
         if (Thread.interrupted()) throw new ModelException(ModelException.Kind.CANCELLED, "cancelled");
