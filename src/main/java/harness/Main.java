@@ -1,5 +1,6 @@
 package harness;
 
+import harness.agents.SubAgentTool;
 import harness.context.Compactor;
 import harness.context.PromptBuilder;
 import harness.context.TokenBudget;
@@ -85,7 +86,14 @@ public class Main {
     static int agent(Options o) {
         Printer printer = new Printer();
         Path here = Path.of("");
-        AgentLoop loop = new AgentLoop(o.model(), o.tools(), new Limits(o.maxTurns, o.maxTokens), printer,
+        ToolRegistry tools = o.tools();
+        TokenBudget budget = o.window() > 0 ? new TokenBudget(o.window(), o.compactAt) : null;
+        SubAgentTool sub = o.noSubagents ? null : new SubAgentTool(() -> new AgentLoop(o.model(),
+                ToolRegistry.readOnly(o.workspace()), new Limits(o.subTurns, o.subTokens), StreamListener.NONE,
+                line -> printer.log("   | " + line)).withSystem(SubAgentTool.SYSTEM).withContext(budget, o.compactor(budget)),
+                printer::log);
+        if (sub != null) tools.with(sub);
+        AgentLoop loop = new AgentLoop(o.model(), tools, new Limits(o.maxTurns, o.maxTokens), printer,
                 line -> printer.log(line));
         if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
         if (!o.noHooks) loop.withHooks(Hooks.from(o.config().path("hooks"), Options.installDir(), line -> printer.log(line)));
@@ -96,8 +104,7 @@ public class Main {
             printer.log(String.format("[memory: %d lines, %,d characters from %s]", memory.lines().count() - 1,
                     memory.length(), MemoryTool.FILE));
         }
-        TokenBudget budget = o.window() > 0 ? new TokenBudget(o.window(), o.compactAt) : null;
-        loop.withContext(budget, o.noCompaction || budget == null ? null : new Compactor(o.summarizer(), o.keepLast));
+        loop.withContext(budget, o.compactor(budget));
         printer.log(String.format("[system prompt: %,d characters | num_ctx %s | compaction %s]", system.length(),
                 o.numCtx > 0 ? String.format("%,d", o.numCtx) : "not sent (server default)",
                 o.noCompaction || budget == null ? "off" : "at " + Math.round(o.compactAt * 100) + "%, keep last " + o.keepLast));
@@ -142,6 +149,11 @@ public class Main {
             result = loop.withSession(w).resume(s.messages());
         }
         System.out.println("\n" + result.summary());
+        if (sub != null && !sub.runs().isEmpty()) {
+            System.out.printf("[sub-agents: %d run(s), %d turns, %,d tokens | parent + sub-agents: %,d tokens]%n",
+                    sub.runs().size(), sub.runs().stream().mapToInt(Result::turns).sum(), sub.tokens(),
+                    result.tokensIn() + result.tokensOut() + sub.tokens());
+        }
         return result.stopReason() == StopReason.DONE ? 0 : 1;
     }
 
@@ -191,7 +203,8 @@ public class Main {
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
-        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory, noHooks;
+        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory, noHooks, noSubagents;
+        int subTurns = 15, subTokens = 100_000;
         String message;
         double compactAt = 0.75;
         int keepLast = 6, window = -1;
@@ -225,6 +238,9 @@ public class Main {
                     case "--no-session" -> o.noSession = true;
                     case "--no-memory" -> o.noMemory = true;
                     case "--no-hooks" -> o.noHooks = true;
+                    case "--no-subagents" -> o.noSubagents = true;
+                    case "--sub-max-turns" -> o.subTurns = Integer.parseInt(args[++i]);
+                    case "--sub-max-tokens" -> o.subTokens = Integer.parseInt(args[++i]);
                     default -> rest.add(args[i]);
                 }
             }
@@ -262,13 +278,21 @@ public class Main {
             return new SessionStore(Path.of(home, "sessions"));
         }
 
-        ToolRegistry tools() {
-            Workspace ws;
+        /** The folder you start the harness in: every tool path stays inside it. */
+        Workspace workspace() {
             try {
-                ws = new Workspace(Path.of(""));               // the folder you start the harness in
+                return new Workspace(Path.of(""));
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }
+        }
+
+        Compactor compactor(TokenBudget budget) {
+            return noCompaction || budget == null ? null : new Compactor(summarizer(), keepLast);
+        }
+
+        ToolRegistry tools() {
+            Workspace ws = workspace();
             ProcessRunner runner = new ProcessRunner(Duration.ofSeconds(cmdTimeout), 60, 60);
             ToolRegistry r = ToolRegistry.standard(ws, runner);
             if (descriptions.equals("vague")) r = r.vague();

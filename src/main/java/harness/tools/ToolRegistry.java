@@ -25,8 +25,13 @@ public class ToolRegistry {
 
     public static ToolRegistry standard(Workspace root, ProcessRunner runner) {
         FileTracker seen = new FileTracker();          // shared: edit_file checks what read_file showed
-        return new ToolRegistry(root, new ListFiles(), new ReadFile(seen), new EditFile(seen),
+        return new ToolRegistry(root, new ListFiles(), new Grep(), new ReadFile(seen), new EditFile(seen),
                 new WriteFile(seen), new RunBash(runner));
+    }
+
+    /** Look, don't touch (Part 10: the helper agent's tools). */
+    public static ToolRegistry readOnly(Workspace root) {
+        return new ToolRegistry(root, new ListFiles(), new Grep(), new ReadFile(new FileTracker()));
     }
 
     /** Adds one more tool (Part 8: remember). */
@@ -102,7 +107,7 @@ public class ToolRegistry {
     public ToolRegistry vague() {
         ToolRegistry r = new ToolRegistry(root);
         Map<String, String> oneLiners = Map.of("list_files", "List files.", "read_file", "Read a file.",
-                "edit_file", "Edit a file.", "write_file", "Write a file.", "run_bash", "Run a command.");
+                "edit_file", "Edit a file.", "write_file", "Write a file.", "run_bash", "Run a command.", "grep", "Search files.");
         for (Tool t : tools.values()) r.tools.put(t.name(), new Vague(t, oneLiners.getOrDefault(t.name(), t.name())));
         return r;
     }

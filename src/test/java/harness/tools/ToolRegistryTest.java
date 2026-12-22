@@ -26,7 +26,7 @@ class ToolRegistryTest {
         ToolResult r = call("open_file", "{\"path\":\"a.txt\"}");
         assertTrue(r.invalid());
         assertEquals("ERROR (invalid call): there is no tool called 'open_file'. "
-                + "Available tools: list_files, read_file, edit_file, write_file, run_bash.", r.text());
+                + "Available tools: list_files, grep, read_file, edit_file, write_file, run_bash.", r.text());
     }
 
     @Test
@@ -61,7 +61,7 @@ class ToolRegistryTest {
 
     @Test
     void vagueKeepsTheSchemaButDropsTheWords() {
-        var vague = Tools.standard(dir).vague().specs().get(1);
+        var vague = Tools.standard(dir).vague().specs().get(2);            // 0 list_files, 1 grep, 2 read_file
         assertEquals("Read a file.", vague.description());
         assertTrue(vague.inputSchema().path("properties").path("path").path("description").isMissingNode());
         assertEquals("path", vague.inputSchema().path("required").get(0).asText());

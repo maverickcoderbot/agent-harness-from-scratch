@@ -2,7 +2,7 @@
   "permissions": {
     "default": "ask",
     "allow": [
-      "list_files", "read_file", "edit_file", "write_file", "remember",
+      "list_files", "grep", "read_file", "edit_file", "write_file", "remember", "task",
       "run_bash(mvn -q test *)", "run_bash(mvn test *)", "run_bash(mvn -q compile *)",
       "run_bash(ls *)", "run_bash(git status *)", "run_bash(git diff *)"
     ],
