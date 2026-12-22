@@ -10,5 +10,10 @@
     "deny": [
       "run_bash(rm -rf *)", "run_bash(rm -fr *)", "run_bash(git push *)", "run_bash(sudo *)", "run_bash(curl *)"
     ]
+  },
+  "hooks": {
+    "pre_tool":  [{"match": "edit_file|write_file", "command": "\"$HARNESS_DIR/hooks/protect-config.sh\""}],
+    "post_tool": [{"match": "edit_file|write_file", "command": "\"$HARNESS_DIR/hooks/run-tests.sh\""}],
+    "stop":      [{"command": "\"$HARNESS_DIR/hooks/tests-must-pass.sh\""}]
   }
 }

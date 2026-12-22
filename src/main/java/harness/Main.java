@@ -9,6 +9,7 @@ import harness.loop.Result;
 import harness.loop.StopReason;
 import sun.misc.Signal;
 import harness.model.ClaudeClient;
+import harness.hooks.Hooks;
 import harness.perm.Approver;
 import harness.session.MemoryTool;
 import harness.session.Resume;
@@ -87,6 +88,7 @@ public class Main {
         AgentLoop loop = new AgentLoop(o.model(), o.tools(), new Limits(o.maxTurns, o.maxTokens), printer,
                 line -> printer.log(line));
         if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
+        if (!o.noHooks) loop.withHooks(Hooks.from(o.config().path("hooks"), Options.installDir(), line -> printer.log(line)));
         String memory = o.noMemory ? "" : MemoryTool.block(here);
         String system = new PromptBuilder(here).with(memory).build();
         loop.withSystem(system);
@@ -189,7 +191,7 @@ public class Main {
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
-        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory;
+        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory, noHooks;
         String message;
         double compactAt = 0.75;
         int keepLast = 6, window = -1;
@@ -222,6 +224,7 @@ public class Main {
                     case "--window" -> o.window = Integer.parseInt(args[++i]);
                     case "--no-session" -> o.noSession = true;
                     case "--no-memory" -> o.noMemory = true;
+                    case "--no-hooks" -> o.noHooks = true;
                     default -> rest.add(args[i]);
                 }
             }
@@ -232,12 +235,15 @@ public class Main {
         }
 
         /** Rules from harness.json: --config FILE, else the one next to the harness (outside the agent's folder). */
-        PermissionPolicy policy() {
+        PermissionPolicy policy() { return PermissionPolicy.from(config().path("permissions")); }
+
+        /** harness.json: --config FILE, else the one next to the harness (outside the agent's folder). */
+        com.fasterxml.jackson.databind.JsonNode config() {
             Path file = config != null ? Path.of(config) : installDir().resolve("harness.json");
             try {
-                return PermissionPolicy.from(Json.parse(java.nio.file.Files.readString(file)).path("permissions"));
+                return Json.parse(java.nio.file.Files.readString(file));
             } catch (IOException e) {
-                throw new IllegalStateException("cannot read permission rules from " + file + ": " + e.getMessage());
+                throw new IllegalStateException("cannot read " + file + ": " + e.getMessage());
             }
         }
 

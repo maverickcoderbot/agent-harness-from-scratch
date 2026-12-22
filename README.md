@@ -17,6 +17,9 @@ file editing, the shell, permissions, context, memory, hooks, sub-agents and tra
 | `part-04-naive`, `part-04` | Editing files safely | naive: `write_file` rewrites whole files. Then: `read_file` with line numbers + ranges, `edit_file` = one exact unique match, only after a read, returns a diff; `write_file` creates new files only |
 | `part-05` | Running commands: shell + sandbox | `Workspace` path jail (`..`, absolute paths, symlinks), `ProcessRunner`: time limit that kills the process tree, empty stdin, head + tail of long output |
 | `part-06` | Permissions: allow, ask, deny | `PermissionPolicy` (rules in `harness.json`), console `Approver` (yes / no / always this session), `--no-permissions` |
+| `part-07-naive`, `part-07` | Context management | `PromptBuilder` (system prompt + `AGENT.md` + environment), a context gauge on every turn, `TokenBudget`, `Compactor` (the model summarizes old turns, the last few stay word for word). Naive: Ollama is allowed to cut silently. Then: the harness asks Ollama to fail loudly (`truncate: false`, `shift: false`), compacts and retries, or stops with a clear reason |
+| `part-08` | Sessions and memory | `SessionStore` (one JSONL file per session, a line per message, written as it happens), `harness resume <id>` (repairs a tool call that never finished), `harness sessions`, a `remember` tool + `harness remember "..."` writing `.harness/memory.md` (max 20 lines), loaded into the next session's system prompt |
+| `part-09` | Hooks | `pre_tool` / `post_tool` / `stop` shell commands from `harness.json`, the event as JSON on stdin, exit code 2 blocks (stderr goes back to the model). Example hooks: protect a config file, run the tests after every edit, refuse "done" while the tests fail |
 
 Layout:
 ```
@@ -26,9 +29,13 @@ src/main/java/harness/
   tools/   Tool, ToolRegistry, ListFiles, ReadFile, EditFile, WriteFile, RunBash, FileTracker, Diff
   sandbox/ Workspace (path jail), ProcessRunner (timeout, no stdin, output cap)
   perm/    PermissionPolicy, Approver, Permissions
+  context/ PromptBuilder, TokenBudget, Compactor
+  session/ SessionStore, Resume, MemoryTool
+  hooks/   Hooks
   Main     the `harness` command
+hooks/           example hook scripts (protect-config.sh, run-tests.sh, tests-must-pass.sh)
 demo-repo-src/   "Library Loans": a small Java project with JUnit tests and a few planted problems
-harness.json     permission rules (read from next to the harness, not from the project the agent works on)
+harness.json     permission rules + hooks (read from next to the harness, not from the project the agent works on)
 ```
 
 ## Run it
@@ -39,10 +46,38 @@ mvn -q package                      # -> target/harness.jar
 cp -r demo-repo-src /tmp/demo && cd /tmp/demo
 /path/to/agent-harness/harness run "Some tests in this project are failing. Find the bug and fix it so that mvn -q test passes."
 ```
-Options: `--max-turns N`, `--max-tokens N`, `--retries N`, `--num-ctx N` (default 16384), `--model NAME`,
-`--cmd-timeout SECONDS` (default 60), `--config FILE` (permission rules, default `harness.json` next to the harness),
-`--no-permissions` (no gate: every tool call runs), `OLLAMA_HOST=host:port` to point at your Ollama server.
-`harness chat "..."` sends a single message.
+Options: `--max-turns N`, `--max-tokens N`, `--retries N`, `--num-ctx N` (default 16384; `0` = don't send it, the
+server decides), `--model NAME`, `--cmd-timeout SECONDS` (default 60), `--config FILE` (default `harness.json` next to
+the harness), `--no-permissions` (no gate: every tool call runs), `--no-compaction`, `--compact-at 0.75`,
+`--keep-last 6`, `--window N` (the window the budget assumes; default = num_ctx), `--no-session`, `--no-memory`,
+`--no-hooks`, `OLLAMA_HOST=host:port` to point at your Ollama server, `HARNESS_DUMP=folder` to save every request
+body as JSON, `HARNESS_HOME=folder` for session files (default `~/.harness`).
+
+Other commands: `harness sessions` (list), `harness resume ID ["new message"]` (continue a session; run it in the same
+folder), `harness remember "note"` (add a line to `.harness/memory.md`), `harness chat "..."` (a single message).
+
+## Context window (Ollama)
+If you don't set `num_ctx`, Ollama picks the window from your VRAM (4k under 24 GiB, see
+[Ollama: Context length](https://docs.ollama.com/context-length)). When a request doesn't fit, Ollama by default
+drops the oldest messages or the middle of a long message, and while the model writes it drops old tokens, without an
+error. The harness sends `"truncate": false` and `"shift": false` (fields of Ollama's chat request in its source; tested
+on Ollama 0.40.19) so an overflow becomes an error; then it compacts and tries again, or stops and says why.
+
+## Hooks (`harness.json`)
+```json
+"hooks": {
+  "pre_tool":  [{"match": "edit_file|write_file", "command": "\"$HARNESS_DIR/hooks/protect-config.sh\""}],
+  "post_tool": [{"match": "edit_file|write_file", "command": "\"$HARNESS_DIR/hooks/run-tests.sh\""}],
+  "stop":      [{"command": "\"$HARNESS_DIR/hooks/tests-must-pass.sh\""}]
+}
+```
+A hook is a shell command run in the project folder with the event as JSON on stdin (`event`, `cwd`, `tool`, `args`,
+and `result` for post_tool, `last_message` + `stop_hook_active` for stop) and `HARNESS_DIR` set to the harness folder.
+`match` is a regular expression on the tool name. Exit 0: fine. Exit 2: pre_tool = the call is not run, post_tool = the
+hook's stderr is added to the tool result, stop = the model is sent back to work with stderr as the reason (at most 3
+times). Any other exit code: logged and ignored. This is a simplified version of
+[Claude Code's hooks](https://code.claude.com/docs/en/hooks) (which has many more events, matchers and JSON output).
+Hooks run real commands as you, so only use hooks you wrote or read.
 
 ## Safety: what this does and doesn't protect
 Always run the agent on a copy of the demo project.
@@ -50,6 +85,9 @@ Always run the agent on a copy of the demo project.
   delete anything you can. A path jail is not a sandbox. For real isolation run the agent in a container or VM.
 - Permission rules match the command text. `run_bash(rm -rf *)` doesn't match `rm -r -f ...` or
   `bash -c '...'`; those fall through to the default (`ask`). The rules are a seatbelt, not a wall.
+- Session files (`~/.harness/sessions/*.jsonl`) hold the whole conversation in plain text, including file contents
+  and command output. Treat them like logs.
+- Hooks are shell commands that run as you, automatically. Only configure hooks you wrote or have read.
 
 ## Permissions (`harness.json`)
 ```json

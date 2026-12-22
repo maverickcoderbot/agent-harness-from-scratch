@@ -3,6 +3,9 @@ package harness.loop;
 import harness.context.Compactor;
 import harness.context.PromptBuilder;
 import harness.context.TokenBudget;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import harness.hooks.Hooks;
+import harness.model.Json;
 import harness.model.Message;
 import harness.model.ModelClient;
 import harness.model.ModelException;
@@ -30,13 +33,15 @@ public class AgentLoop {
     private TokenBudget budget;                       // null = no gauge (window unknown)
     private Compactor compactor;                      // null = never compact (--no-compaction)
     private SessionStore.Writer session;              // null = nothing saved (--no-session)
+    private Hooks hooks;                              // null = no hooks (--no-hooks)
+    static final int MAX_STOP_REFUSALS = 3;           // a stop hook that never passes must not loop forever
     private volatile boolean cancelled;
     private volatile Thread runner;
 
     // one run's state
     private List<Message> messages;
     private int turns, in, out, calls, errors, invalid, blocked, compactions;
-    private int lastIn, added, estimateBefore;       // added = characters appended since the last model call
+    private int lastIn, added, estimateBefore, stopRefusals;       // added = characters appended since the last model call
 
     public AgentLoop(ModelClient model, ToolRegistry tools, Limits limits, StreamListener stream, Consumer<String> log) {
         this.model = model;
@@ -64,6 +69,11 @@ public class AgentLoop {
 
     public AgentLoop withSession(SessionStore.Writer session) {
         this.session = session;
+        return this;
+    }
+
+    public AgentLoop withHooks(Hooks hooks) {
+        this.hooks = hooks;
         return this;
     }
 
@@ -129,7 +139,14 @@ public class AgentLoop {
             }
             added = reply.text().length() + reply.toolCalls().toString().length();
             add(Message.assistant(reply.text(), reply.toolCalls()));
-            if (!reply.wantsTools()) { stop = StopReason.DONE; if (last.isBlank()) detail = "empty answer"; break; }
+            if (!reply.wantsTools()) {
+                String refusal = stopRefusal(last);
+                if (refusal != null) { add(Message.user(refusal)); continue; }
+                stop = StopReason.DONE;
+                if (last.isBlank()) detail = "empty answer";
+                if (stopRefusals >= MAX_STOP_REFUSALS) detail = "the stop hook still says no after " + MAX_STOP_REFUSALS + " tries";
+                break;
+            }
             for (ToolCall call : reply.toolCalls()) runTool(call);
         }
         runner = null;
@@ -149,6 +166,13 @@ public class AgentLoop {
             addResult(call, refusal);
             return;
         }
+        Hooks.Outcome pre = hook("pre_tool", call, null);
+        if (pre.blocked()) {
+            blocked++;
+            log.accept("  -> " + call.name() + " " + call.args() + "  => blocked by a pre_tool hook");
+            addResult(call, "ERROR: blocked by a pre_tool hook: " + pre.reason());
+            return;
+        }
         ToolResult result = tools.call(call);
         if (result.error()) errors++;
         if (result.invalid()) invalid++;
@@ -156,7 +180,25 @@ public class AgentLoop {
         if (!result.error() && call.name().equals("edit_file")) {   // show every change as a diff
             result.text().lines().skip(1).forEach(l -> log.accept("     " + l));
         }
-        addResult(call, result.text());
+        Hooks.Outcome post = hook("post_tool", call, result);
+        addResult(call, post.blocked() ? result.text() + "\n\n[post_tool hook] " + post.reason() : result.text());
+    }
+
+    private Hooks.Outcome hook(String event, ToolCall call, ToolResult result) {
+        if (hooks == null || !hooks.has(event)) return new Hooks.Outcome(false, "");
+        ObjectNode in = Json.object().put("tool", call.name()).set("args", call.args());
+        if (result != null) in.put("result", result.text()).put("error", result.error());
+        return hooks.run(event, call.name(), in, Path.of(""));
+    }
+
+    /** The model wants to stop. null = let it; otherwise the message that sends it back to work. */
+    private String stopRefusal(String lastMessage) {
+        if (hooks == null || !hooks.has("stop") || stopRefusals >= MAX_STOP_REFUSALS) return null;
+        ObjectNode in = Json.object().put("last_message", lastMessage).put("stop_hook_active", stopRefusals > 0);
+        Hooks.Outcome o = hooks.run("stop", null, in, Path.of(""));
+        if (!o.blocked()) return null;
+        stopRefusals++;
+        return "[stop hook] You are not done yet (" + stopRefusals + " of " + MAX_STOP_REFUSALS + "): " + o.reason();
     }
 
     private void addResult(ToolCall call, String text) {
