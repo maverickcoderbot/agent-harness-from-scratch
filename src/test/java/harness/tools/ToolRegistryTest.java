@@ -14,8 +14,11 @@ import org.junit.jupiter.api.io.TempDir;
 class ToolRegistryTest {
     @TempDir Path dir;
 
+    ToolRegistry registry;
+
     ToolResult call(String name, String args) {
-        return ToolRegistry.standard(dir).call(new ToolCall("c1", name, Json.parse(args)));
+        if (registry == null) registry = ToolRegistry.standard(dir);
+        return registry.call(new ToolCall("c1", name, Json.parse(args)));
     }
 
     @Test
@@ -23,7 +26,7 @@ class ToolRegistryTest {
         ToolResult r = call("open_file", "{\"path\":\"a.txt\"}");
         assertTrue(r.invalid());
         assertEquals("ERROR (invalid call): there is no tool called 'open_file'. "
-                + "Available tools: list_files, read_file, write_file, run_bash.", r.text());
+                + "Available tools: list_files, read_file, edit_file, write_file, run_bash.", r.text());
     }
 
     @Test
@@ -50,9 +53,9 @@ class ToolRegistryTest {
     @Test
     void editMustMatchExactlyOnce() throws Exception {
         Files.writeString(dir.resolve("a.txt"), "x = 1;\nx = 1;\n");
-        ToolResult r = new ToolRegistry(dir, new EditFile()).call(new ToolCall("c1", "edit_file",
-                Json.parse("{\"path\":\"a.txt\",\"old\":\"x = 1;\",\"new\":\"x = 2;\"}")));
-        assertEquals("ERROR: IllegalArgumentException: `old` appears 2 times in a.txt. "
+        call("read_file", "{\"path\":\"a.txt\"}");
+        ToolResult r = call("edit_file", "{\"path\":\"a.txt\",\"old\":\"x = 1;\",\"new\":\"x = 2;\"}");
+        assertEquals("ERROR: IllegalArgumentException: `old` appears 2 times in a.txt (lines 1, 2). "
                 + "Include more surrounding lines so it appears exactly once.", r.text());
     }
 

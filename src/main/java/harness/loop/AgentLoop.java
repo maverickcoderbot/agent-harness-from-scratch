@@ -78,6 +78,9 @@ public class AgentLoop {
                 if (result.error()) errors++;
                 if (result.invalid()) invalid++;
                 log.accept("  -> " + call.name() + " " + call.args() + "  => " + preview(result.text()));
+                if (!result.error() && call.name().equals("edit_file")) {   // show every change as a diff
+                    result.text().lines().skip(1).forEach(l -> log.accept("     " + l));
+                }
                 messages.add(Message.toolResult(call, result.text()));
             }
         }

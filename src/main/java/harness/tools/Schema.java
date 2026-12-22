@@ -15,6 +15,11 @@ final class Schema {
         return this;
     }
 
+    Schema integer(String name, String description) {
+        props.putObject(name).put("type", "integer").put("description", description);
+        return this;
+    }
+
     ObjectNode required(String... names) {
         var req = schema.putArray("required");
         for (String n : names) req.add(n);

@@ -23,8 +23,9 @@ public class ToolRegistry {
     }
 
     public static ToolRegistry standard(Path root) {
-        // Part 4 BREAK: no edit_file; the only way to change a file is to write all of it.
-        return new ToolRegistry(root, new ListFiles(), new ReadFile(), new WriteFile(), new RunBash());
+        FileTracker seen = new FileTracker();          // shared: edit_file checks what read_file showed
+        return new ToolRegistry(root, new ListFiles(), new ReadFile(seen), new EditFile(seen),
+                new WriteFile(seen), new RunBash());
     }
 
     public List<ToolSpec> specs() {

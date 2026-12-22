@@ -4,26 +4,35 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-/** Part 4 BREAK: the "rewrite the whole file" approach. Overwrites anything. */
+/** Creates NEW files only. Changing an existing file goes through edit_file. */
 public class WriteFile implements Tool {
+    private final FileTracker tracker;
+
+    public WriteFile(FileTracker tracker) { this.tracker = tracker; }
+
     public String name() { return "write_file"; }
 
     public String description() {
-        return "Write a file: replaces its whole contents with `content` (creates it if it does not exist). "
-                + "To change a file, read it, then write back the complete new contents.";
+        return "Create a new file with the given contents. Fails if the file already exists: "
+                + "to change an existing file, use edit_file.";
     }
 
     public JsonNode schema() {
         return Schema.object()
-                .string("path", "File path relative to the project root.")
-                .string("content", "The complete new contents of the file.")
+                .string("path", "Path of the new file, relative to the project root.")
+                .string("content", "The complete contents of the new file.")
                 .required("path", "content");
     }
 
     public String run(JsonNode args, Path root) throws Exception {
-        Path p = root.resolve(args.get("path").asText());
+        String shown = args.get("path").asText();
+        Path p = root.resolve(shown);
+        if (Files.exists(p)) throw new IllegalStateException(shown + " already exists. write_file only creates new "
+                + "files; use edit_file to change it.");
         if (p.getParent() != null) Files.createDirectories(p.getParent());
-        Files.writeString(p, args.get("content").asText());
-        return "ok: wrote " + args.get("path").asText();
+        String content = args.get("content").asText();
+        Files.writeString(p, content);
+        tracker.saw(p, content);
+        return "ok: created " + shown + " (" + content.lines().count() + " lines)";
     }
 }
