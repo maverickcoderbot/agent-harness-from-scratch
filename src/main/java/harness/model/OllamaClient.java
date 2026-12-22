@@ -4,39 +4,34 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
-import java.util.stream.Stream;
 
 /** Ollama's native API: POST /api/chat, one JSON object per line while it streams. */
 public class OllamaClient implements ModelClient {
-    private final HttpClient http = HttpClient.newHttpClient();
     private final URI url;
     private final String model;
     private final int numCtx;
+    private final Duration timeout;
 
-    public OllamaClient(URI url, String model, int numCtx) {
+    public OllamaClient(URI url, String model, int numCtx, Duration timeout) {
         this.url = url;
         this.model = model;
         this.numCtx = numCtx;
+        this.timeout = timeout;
     }
 
     @Override
-    public Reply chat(List<Message> messages, List<ToolSpec> tools, StreamListener listener) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(url.resolve("/api/chat"))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body(messages, tools).toString()))
-                .build();
-        HttpResponse<Stream<String>> response = http.send(request, HttpResponse.BodyHandlers.ofLines());
-
+    public Reply chat(List<Message> messages, List<ToolSpec> tools, StreamListener listener) throws ModelException {
+        Iterator<String> lines = Http.postLines(url.resolve("/api/chat"), body(messages, tools).toString(), timeout);
         StringBuilder text = new StringBuilder();
         List<ToolCall> calls = new ArrayList<>();
-        JsonNode last = null;
-        for (String line : (Iterable<String>) response.body()::iterator) {
+        for (String line = Http.next(lines); line != null; line = Http.next(lines)) {
+            if (line.isBlank()) continue;
             JsonNode event = Json.parse(line);
+            if (event.has("error")) throw new ModelException(ModelException.Kind.SERVER, event.path("error").asText());
             JsonNode msg = event.path("message");
             listener.onThinking(msg.path("thinking").asText(""));
             String piece = msg.path("content").asText("");
@@ -46,11 +41,15 @@ public class OllamaClient implements ModelClient {
                 JsonNode fn = tc.path("function");
                 calls.add(new ToolCall("call_" + calls.size(), fn.path("name").asText(), fn.path("arguments")));
             }
-            last = event;
+            if (event.path("done").asBoolean()) {
+                Usage usage = new Usage(event.path("prompt_eval_count").asInt(), event.path("eval_count").asInt());
+                String reason = event.path("done_reason").asText();
+                String stop = !calls.isEmpty() ? "tool_use" : reason.equals("stop") ? "end" : reason;
+                return new Reply(text.toString(), calls, usage, stop);
+            }
         }
-        Usage usage = new Usage(last.path("prompt_eval_count").asInt(), last.path("eval_count").asInt());
-        String stop = calls.isEmpty() ? last.path("done_reason").asText() : "tool_use";
-        return new Reply(text.toString(), calls, usage, stop);
+        throw new ModelException(ModelException.Kind.CONNECTION,
+                "reply ended without done:true after " + text.length() + " characters");
     }
 
     ObjectNode body(List<Message> messages, List<ToolSpec> tools) {
