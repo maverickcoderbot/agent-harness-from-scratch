@@ -23,7 +23,7 @@ class ToolRegistryTest {
         ToolResult r = call("open_file", "{\"path\":\"a.txt\"}");
         assertTrue(r.invalid());
         assertEquals("ERROR (invalid call): there is no tool called 'open_file'. "
-                + "Available tools: list_files, read_file, edit_file, run_bash.", r.text());
+                + "Available tools: list_files, read_file, write_file, run_bash.", r.text());
     }
 
     @Test
@@ -50,7 +50,8 @@ class ToolRegistryTest {
     @Test
     void editMustMatchExactlyOnce() throws Exception {
         Files.writeString(dir.resolve("a.txt"), "x = 1;\nx = 1;\n");
-        ToolResult r = call("edit_file", "{\"path\":\"a.txt\",\"old\":\"x = 1;\",\"new\":\"x = 2;\"}");
+        ToolResult r = new ToolRegistry(dir, new EditFile()).call(new ToolCall("c1", "edit_file",
+                Json.parse("{\"path\":\"a.txt\",\"old\":\"x = 1;\",\"new\":\"x = 2;\"}")));
         assertEquals("ERROR: IllegalArgumentException: `old` appears 2 times in a.txt. "
                 + "Include more surrounding lines so it appears exactly once.", r.text());
     }

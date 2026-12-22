@@ -23,7 +23,8 @@ public class ToolRegistry {
     }
 
     public static ToolRegistry standard(Path root) {
-        return new ToolRegistry(root, new ListFiles(), new ReadFile(), new EditFile(), new RunBash());
+        // Part 4 BREAK: no edit_file; the only way to change a file is to write all of it.
+        return new ToolRegistry(root, new ListFiles(), new ReadFile(), new WriteFile(), new RunBash());
     }
 
     public List<ToolSpec> specs() {
@@ -91,7 +92,7 @@ public class ToolRegistry {
     public ToolRegistry vague() {
         ToolRegistry r = new ToolRegistry(root);
         Map<String, String> oneLiners = Map.of("list_files", "List files.", "read_file", "Read a file.",
-                "edit_file", "Edit a file.", "run_bash", "Run a command.");
+                "edit_file", "Edit a file.", "write_file", "Write a file.", "run_bash", "Run a command.");
         for (Tool t : tools.values()) r.tools.put(t.name(), new Vague(t, oneLiners.getOrDefault(t.name(), t.name())));
         return r;
     }
