@@ -55,6 +55,22 @@ class EditingTest {
     }
 
     @Test
+    void replaceAllChangesEveryOccurrenceOnlyWhenAsked() throws Exception {
+        Files.writeString(dir.resolve("a.txt"), "q = x;\nfoo\nq = x;\n");
+        call("read_file", "{\"path\":\"a.txt\"}");
+        String r = call("edit_file", "{\"path\":\"a.txt\",\"old\":\"q = x;\",\"new\":\"q = y;\",\"replace_all\":true}");
+        assertTrue(r.startsWith("ok: edited a.txt (2 places)\n"), r);
+        assertEquals("q = y;\nfoo\nq = y;\n", Files.readString(dir.resolve("a.txt")));
+    }
+
+    @Test
+    void diffShowsSeparateHunksForChangesFarApart() {
+        String before = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", after = "A\nb\nc\nd\ne\nf\ng\nh\ni\nJ\n";
+        assertEquals("--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a\n+A\n b\n c\n@@ -8,3 +8,3 @@\n h\n i\n-j\n+J\n",
+                Diff.of("x", before, after));
+    }
+
+    @Test
     void lineNumbersInOldGetAHint() throws Exception {
         Files.writeString(dir.resolve("a.txt"), "x = 1;\n");
         call("read_file", "{\"path\":\"a.txt\"}");

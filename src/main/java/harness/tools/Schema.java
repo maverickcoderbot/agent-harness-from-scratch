@@ -20,6 +20,11 @@ final class Schema {
         return this;
     }
 
+    Schema bool(String name, String description) {
+        props.putObject(name).put("type", "boolean").put("description", description);
+        return this;
+    }
+
     ObjectNode required(String... names) {
         var req = schema.putArray("required");
         for (String n : names) req.add(n);

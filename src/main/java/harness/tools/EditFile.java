@@ -16,7 +16,8 @@ public class EditFile implements Tool {
     public String description() {
         return "Change a file by replacing one exact piece of text with new text. Read the file first. `old` must be copied "
                 + "exactly from the file (same spaces, without the line numbers) and must appear exactly once; if it appears "
-                + "more than once, include more surrounding lines. Returns a diff of the change, or an error.";
+                + "more than once, include more surrounding lines, or set replace_all to true to change every occurrence. "
+                + "Returns a diff of the change, or an error.";
     }
 
     public JsonNode schema() {
@@ -24,6 +25,7 @@ public class EditFile implements Tool {
                 .string("path", "File path relative to the project root.")
                 .string("old", "The exact text to replace, copied from the file.")
                 .string("new", "The text to put in its place.")
+                .bool("replace_all", "Optional: true = replace every occurrence of `old` (default false: exactly one).")
                 .required("path", "old", "new");
     }
 
@@ -39,14 +41,17 @@ public class EditFile implements Tool {
             String hint = oldS.matches("(?s)\\s*\\d+\\t.*") ? " Leave out the line numbers that read_file adds." : "";
             throw new IllegalArgumentException("`old` was not found in " + shown + ". Copy the text exactly from read_file." + hint);
         }
-        if (at.size() > 1) throw new IllegalArgumentException("`old` appears " + at.size() + " times in " + shown
+        boolean all = args.path("replace_all").asBoolean(false);
+        if (at.size() > 1 && !all) throw new IllegalArgumentException("`old` appears " + at.size() + " times in " + shown
                 + " (lines " + String.join(", ", at.stream().map(String::valueOf).toList())
-                + "). Include more surrounding lines so it appears exactly once.");
+                + "). Include more surrounding lines so it appears exactly once, or set replace_all to true to change all "
+                + at.size() + ".");
         int i = text.indexOf(oldS);
-        String after = text.substring(0, i) + newS + text.substring(i + oldS.length());
+        String after = all ? text.replace(oldS, newS) : text.substring(0, i) + newS + text.substring(i + oldS.length());
         Files.writeString(p, after);
         tracker.saw(p, after);
-        return "ok: edited " + shown + "\n" + Diff.of(shown, text, after);
+        String count = at.size() > 1 ? " (" + at.size() + " places)" : "";
+        return "ok: edited " + shown + count + "\n" + Diff.of(shown, text, after);
     }
 
     /** Line numbers where `old` starts, one per match. */

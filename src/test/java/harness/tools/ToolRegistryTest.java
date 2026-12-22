@@ -56,7 +56,7 @@ class ToolRegistryTest {
         call("read_file", "{\"path\":\"a.txt\"}");
         ToolResult r = call("edit_file", "{\"path\":\"a.txt\",\"old\":\"x = 1;\",\"new\":\"x = 2;\"}");
         assertEquals("ERROR: IllegalArgumentException: `old` appears 2 times in a.txt (lines 1, 2). "
-                + "Include more surrounding lines so it appears exactly once.", r.text());
+                + "Include more surrounding lines so it appears exactly once, or set replace_all to true to change all 2.", r.text());
     }
 
     @Test
