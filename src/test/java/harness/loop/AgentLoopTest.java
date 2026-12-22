@@ -70,6 +70,22 @@ class AgentLoopTest {
     }
 
     @Test
+    void postToolHooksSkipFailedCalls(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path count = dir.resolve("count.txt");
+        harness.hooks.Hooks hooks = harness.hooks.Hooks.from(Json.parse("{\"post_tool\":[{\"match\":\".*\",\"command\":\"echo x >> " + count + "\"}]}"),
+                Path.of("").toAbsolutePath(), s -> {});
+        int[] n = {0};
+        ModelClient model = (m, t, l) -> switch (n[0]++) {
+            case 0 -> toolReply("read_file", "{\"path\":\"no/such/file.txt\"}");   // fails: no hook
+            case 1 -> toolReply("list_files", "{\"dir\":\".\"}");                // works: hook runs
+            default -> new Reply("done", List.of(), new Usage(10, 1), "end");
+        };
+        ToolRegistry tools = ToolRegistry.standard(new Workspace(Path.of("")), new ProcessRunner(Duration.ofSeconds(5), 5, 5));
+        new AgentLoop(model, tools, new Limits(5, 1_000_000), StreamListener.NONE, s -> {}).withHooks(hooks).run("task");
+        assertEquals(1, java.nio.file.Files.readAllLines(count).size());
+    }
+
+    @Test
     void modelFailureIsAnErrorStop() {
         Result r = run((m, t, l) -> { throw new ModelException(ModelException.Kind.CONNECTION, "down"); },
                 new Limits(5, 10_000));

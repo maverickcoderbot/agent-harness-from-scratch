@@ -180,7 +180,7 @@ public class AgentLoop {
         if (!result.error() && call.name().equals("edit_file")) {   // show every change as a diff
             result.text().lines().skip(1).forEach(l -> log.accept("     " + l));
         }
-        Hooks.Outcome post = hook("post_tool", call, result);
+        Hooks.Outcome post = result.error() ? new Hooks.Outcome(false, "") : hook("post_tool", call, result);  // a failed call changed nothing
         addResult(call, post.blocked() ? result.text() + "\n\n[post_tool hook] " + post.reason() : result.text());
     }
 
