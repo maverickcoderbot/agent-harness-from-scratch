@@ -2,6 +2,7 @@ package harness.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
+import harness.sandbox.Workspace;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,9 +30,9 @@ public class EditFile implements Tool {
                 .required("path", "old", "new");
     }
 
-    public String run(JsonNode args, Path root) throws Exception {
+    public String run(JsonNode args, Workspace ws) throws Exception {
         String shown = args.get("path").asText();
-        Path p = root.resolve(shown);
+        Path p = ws.resolve(shown);
         String text = Files.readString(p);
         String problem = tracker.problem(p, text, shown);
         if (problem != null) throw new IllegalStateException(problem);

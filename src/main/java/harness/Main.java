@@ -6,7 +6,10 @@ import harness.loop.Result;
 import harness.loop.StopReason;
 import sun.misc.Signal;
 import harness.model.ClaudeClient;
+import harness.sandbox.ProcessRunner;
+import harness.sandbox.Workspace;
 import harness.tools.ToolRegistry;
+import java.io.IOException;
 import java.nio.file.Path;
 import harness.model.Json;
 import harness.model.Message;
@@ -98,7 +101,7 @@ public class Main {
     /** Command-line flags. */
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
-        int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000;
+        int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
         boolean toolDemo;
         String descriptions = "precise";
         Integer seed;
@@ -119,6 +122,7 @@ public class Main {
                     case "--seed" -> o.seed = Integer.parseInt(args[++i]);
                     case "--max-turns" -> o.maxTurns = Integer.parseInt(args[++i]);
                     case "--max-tokens" -> o.maxTokens = Integer.parseInt(args[++i]);
+                    case "--cmd-timeout" -> o.cmdTimeout = Integer.parseInt(args[++i]);
                     default -> rest.add(args[i]);
                 }
             }
@@ -128,7 +132,14 @@ public class Main {
         }
 
         ToolRegistry tools() {
-            ToolRegistry r = ToolRegistry.standard(Path.of("").toAbsolutePath());
+            Workspace ws;
+            try {
+                ws = new Workspace(Path.of(""));               // the folder you start the harness in
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+            ProcessRunner runner = new ProcessRunner(Duration.ofSeconds(cmdTimeout), 60, 60);
+            ToolRegistry r = ToolRegistry.standard(ws, runner);
             return descriptions.equals("vague") ? r.vague() : r;
         }
 

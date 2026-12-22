@@ -10,8 +10,11 @@ import harness.model.Reply;
 import harness.model.StreamListener;
 import harness.model.ToolCall;
 import harness.model.Usage;
+import harness.sandbox.ProcessRunner;
+import harness.sandbox.Workspace;
 import harness.tools.ToolRegistry;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -23,7 +26,13 @@ class AgentLoopTest {
     }
 
     static Result run(ModelClient model, Limits limits) {
-        return new AgentLoop(model, ToolRegistry.standard(Path.of("").toAbsolutePath()), limits, StreamListener.NONE, s -> {}).run("task");
+        ToolRegistry tools;
+        try {
+            tools = ToolRegistry.standard(new Workspace(Path.of("")), new ProcessRunner(Duration.ofSeconds(5), 5, 5));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return new AgentLoop(model, tools, limits, StreamListener.NONE, s -> {}).run("task");
     }
 
     @Test

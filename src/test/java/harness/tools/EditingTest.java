@@ -16,7 +16,7 @@ class EditingTest {
     ToolRegistry tools;
 
     String call(String name, String args) {
-        if (tools == null) tools = ToolRegistry.standard(dir);   // @TempDir is set after field initialisers
+        if (tools == null) tools = Tools.standard(dir);   // @TempDir is set after field initialisers
         return tools.call(new ToolCall("c1", name, Json.parse(args))).text();
     }
 

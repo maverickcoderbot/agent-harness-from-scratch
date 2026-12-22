@@ -2,6 +2,7 @@ package harness.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
+import harness.sandbox.Workspace;
 import java.nio.file.Path;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -19,8 +20,8 @@ public class ListFiles implements Tool {
                 + "or \"src/test/java\".").required("dir");
     }
 
-    public String run(JsonNode args, Path root) throws Exception {
-        Path dir = root.resolve(args.get("dir").asText()).normalize();
+    public String run(JsonNode args, Workspace ws) throws Exception {
+        Path dir = ws.resolve(args.get("dir").asText()), root = ws.root();
         try (Stream<Path> files = Files.walk(dir)) {
             return files.filter(Files::isRegularFile)
                     .map(root::relativize).map(Path::toString)

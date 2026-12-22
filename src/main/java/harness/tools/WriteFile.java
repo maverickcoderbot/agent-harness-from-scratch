@@ -2,6 +2,7 @@ package harness.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
+import harness.sandbox.Workspace;
 import java.nio.file.Path;
 
 /** Creates NEW files only. Changing an existing file goes through edit_file. */
@@ -24,9 +25,9 @@ public class WriteFile implements Tool {
                 .required("path", "content");
     }
 
-    public String run(JsonNode args, Path root) throws Exception {
+    public String run(JsonNode args, Workspace ws) throws Exception {
         String shown = args.get("path").asText();
-        Path p = root.resolve(shown);
+        Path p = ws.resolve(shown);
         if (Files.exists(p)) throw new IllegalStateException(shown + " already exists. write_file only creates new "
                 + "files; use edit_file to change it.");
         if (p.getParent() != null) Files.createDirectories(p.getParent());

@@ -4,8 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import harness.model.ToolCall;
 import harness.model.ToolSpec;
+import harness.sandbox.ProcessRunner;
+import harness.sandbox.Workspace;
 import java.nio.file.NoSuchFileException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -15,17 +16,17 @@ import java.util.Map;
 /** All tools in one place: tells the model about them, checks every call, runs it, never throws. */
 public class ToolRegistry {
     private final Map<String, Tool> tools = new LinkedHashMap<>();
-    private final Path root;
+    private final Workspace root;
 
-    public ToolRegistry(Path root, Tool... list) {
+    public ToolRegistry(Workspace root, Tool... list) {
         this.root = root;
         for (Tool t : list) tools.put(t.name(), t);
     }
 
-    public static ToolRegistry standard(Path root) {
+    public static ToolRegistry standard(Workspace root, ProcessRunner runner) {
         FileTracker seen = new FileTracker();          // shared: edit_file checks what read_file showed
         return new ToolRegistry(root, new ListFiles(), new ReadFile(seen), new EditFile(seen),
-                new WriteFile(seen), new RunBash());
+                new WriteFile(seen), new RunBash(runner));
     }
 
     public List<ToolSpec> specs() {
@@ -45,6 +46,8 @@ public class ToolRegistry {
         }
         try {
             return ToolResult.ok(tool.run(call.args(), root));
+        } catch (SecurityException e) {
+            return ToolResult.failed("blocked: " + e.getMessage());
         } catch (NoSuchFileException e) {
             return ToolResult.failed("no such file or directory: " + e.getMessage()
                     + ". Use list_files to see which files exist.");
@@ -107,6 +110,6 @@ public class ToolRegistry {
             return s;
         }
 
-        public String run(JsonNode args, Path root) throws Exception { return inner.run(args, root); }
+        public String run(JsonNode args, Workspace ws) throws Exception { return inner.run(args, ws); }
     }
 }

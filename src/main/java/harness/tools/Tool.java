@@ -1,7 +1,7 @@
 package harness.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import java.nio.file.Path;
+import harness.sandbox.Workspace;
 
 /** One thing the model may ask us to do. */
 public interface Tool {
@@ -14,5 +14,5 @@ public interface Tool {
     JsonNode schema();
 
     /** Runs it. Throwing is fine: the registry turns exceptions into an error result. */
-    String run(JsonNode args, Path root) throws Exception;
+    String run(JsonNode args, Workspace ws) throws Exception;
 }

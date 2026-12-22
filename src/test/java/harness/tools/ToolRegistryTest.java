@@ -17,7 +17,7 @@ class ToolRegistryTest {
     ToolRegistry registry;
 
     ToolResult call(String name, String args) {
-        if (registry == null) registry = ToolRegistry.standard(dir);
+        if (registry == null) registry = Tools.standard(dir);
         return registry.call(new ToolCall("c1", name, Json.parse(args)));
     }
 
@@ -61,7 +61,7 @@ class ToolRegistryTest {
 
     @Test
     void vagueKeepsTheSchemaButDropsTheWords() {
-        var vague = ToolRegistry.standard(dir).vague().specs().get(1);
+        var vague = Tools.standard(dir).vague().specs().get(1);
         assertEquals("Read a file.", vague.description());
         assertTrue(vague.inputSchema().path("properties").path("path").path("description").isMissingNode());
         assertEquals("path", vague.inputSchema().path("required").get(0).asText());

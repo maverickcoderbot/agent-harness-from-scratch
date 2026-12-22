@@ -2,6 +2,7 @@ package harness.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
+import harness.sandbox.Workspace;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -26,8 +27,8 @@ public class ReadFile implements Tool {
                 .required("path");
     }
 
-    public String run(JsonNode args, Path root) throws Exception {
-        Path p = root.resolve(args.get("path").asText());
+    public String run(JsonNode args, Workspace ws) throws Exception {
+        Path p = ws.resolve(args.get("path").asText());
         String text = Files.readString(p);
         tracker.saw(p, text);
         List<String> lines = text.lines().toList();
