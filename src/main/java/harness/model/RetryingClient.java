@@ -25,6 +25,9 @@ public class RetryingClient implements ModelClient {
                 return inner.chat(messages, tools, listener);
             } catch (ModelException e) {
                 if (!e.retryable() || attempt > maxRetries) throw e;
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new ModelException(ModelException.Kind.CANCELLED, "cancelled");
+                }
                 Duration wait = e.retryAfter() != null ? e.retryAfter() : firstWait.multipliedBy(1L << (attempt - 1));
                 log.accept("[" + e + " -> retry " + attempt + "/" + maxRetries + " in " + wait.toSeconds() + " s]");
                 try {

@@ -1,6 +1,10 @@
 package harness;
 
 import harness.loop.AgentLoop;
+import harness.loop.Limits;
+import harness.loop.Result;
+import harness.loop.StopReason;
+import sun.misc.Signal;
 import harness.model.ClaudeClient;
 import harness.tools.BasicTools;
 import harness.model.Json;
@@ -18,17 +22,22 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-/** harness chat [--backend ollama|claude] [--retries N] [--tool-demo] "prompt" */
+/** harness chat|run [--backend ollama|claude] [--retries N] [--max-turns N] [--max-tokens N] "prompt" */
 public class Main {
     public static void main(String[] args) {
         Options o = Options.parse(args);
         if (o.command.equals("run")) {
-            try {
-                new AgentLoop(o.model(), new BasicTools(), new Printer()).run(o.prompt);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-            return;
+            Printer printer = new Printer();
+            AgentLoop loop = new AgentLoop(o.model(), new BasicTools(), new Limits(o.maxTurns, o.maxTokens), printer,
+                    line -> printer.log(line));
+            Signal.handle(new Signal("INT"), sig -> {
+                if (printer.ctrlC++ > 0) System.exit(130);           // second Ctrl-C: quit now
+                System.err.println("\n[Ctrl-C: stopping after the current step. Press again to quit now.]");
+                loop.cancel();
+            });
+            Result result = loop.run(o.prompt);
+            System.out.println("\n" + result.summary());
+            System.exit(result.stopReason() == StopReason.DONE ? 0 : 1);
         }
         if (!o.command.equals("chat")) {
             System.err.println("usage: harness chat|run [options] \"prompt\"");
@@ -50,9 +59,19 @@ public class Main {
         }
     }
 
-    /** Streams the answer to the terminal; thinking is shown once as a grey marker. */
+    /** Streams the answer to the terminal; thinking is shown once per turn as a grey marker. */
     static class Printer implements StreamListener {
         boolean thinking;
+        boolean midLine;
+        int ctrlC;
+
+        /** Loop status lines, in grey. */
+        void log(String line) {
+            if (midLine) System.out.println();
+            System.out.println("\033[2m" + line + "\033[0m");
+            midLine = false;
+            thinking = false;
+        }
 
         public void onThinking(String piece) {
             if (!piece.isEmpty() && !thinking) {
@@ -62,6 +81,7 @@ public class Main {
         }
 
         public void onText(String piece) {
+            if (!piece.isEmpty()) midLine = !piece.endsWith("\n");
             System.out.print(piece);
             System.out.flush();
         }
@@ -77,7 +97,7 @@ public class Main {
     /** Command-line flags. */
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
-        int retries = 4, numCtx = 16384, timeoutSec = 120;
+        int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000;
         boolean toolDemo;
 
         static Options parse(String[] args) {
@@ -92,6 +112,8 @@ public class Main {
                     case "--num-ctx" -> o.numCtx = Integer.parseInt(args[++i]);
                     case "--timeout" -> o.timeoutSec = Integer.parseInt(args[++i]);
                     case "--tool-demo" -> o.toolDemo = true;
+                    case "--max-turns" -> o.maxTurns = Integer.parseInt(args[++i]);
+                    case "--max-tokens" -> o.maxTokens = Integer.parseInt(args[++i]);
                     default -> rest.add(args[i]);
                 }
             }

@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.stream.Stream;
 
 /** Ollama's native API: POST /api/chat, one JSON object per line while it streams. */
 public class OllamaClient implements ModelClient {
@@ -25,7 +26,12 @@ public class OllamaClient implements ModelClient {
 
     @Override
     public Reply chat(List<Message> messages, List<ToolSpec> tools, StreamListener listener) throws ModelException {
-        Iterator<String> lines = Http.postLines(url.resolve("/api/chat"), body(messages, tools).toString(), timeout);
+        try (Stream<String> stream = Http.postLines(url.resolve("/api/chat"), body(messages, tools).toString(), timeout)) {
+            return read(stream.iterator(), listener);
+        }
+    }
+
+    private Reply read(Iterator<String> lines, StreamListener listener) throws ModelException {
         StringBuilder text = new StringBuilder();
         List<ToolCall> calls = new ArrayList<>();
         for (String line = Http.next(lines); line != null; line = Http.next(lines)) {

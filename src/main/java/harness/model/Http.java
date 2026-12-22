@@ -20,8 +20,8 @@ final class Http {
 
     private Http() {}
 
-    /** POSTs and returns the response lines. Non-2xx statuses become typed errors. */
-    static Iterator<String> postLines(URI uri, String json, Duration timeout, String... headers) throws ModelException {
+    /** POSTs and returns the response lines (close the stream to hang up). Non-2xx statuses become typed errors. */
+    static Stream<String> postLines(URI uri, String json, Duration timeout, String... headers) throws ModelException {
         HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json));
@@ -46,14 +46,18 @@ final class Http {
                     .map(s -> Duration.ofSeconds(Long.parseLong(s.trim()))).orElse(null);
             throw new ModelException(ModelException.kindOf(status), "HTTP " + status + ": " + body, retryAfter);
         }
-        return resp.body().iterator();
+        return resp.body();
     }
 
-    /** Next line, or null at the end; a dropped connection becomes a CONNECTION error. */
+    /** Next line, or null at the end; a dropped connection becomes a CONNECTION error, Ctrl-C a CANCELLED one. */
     static String next(Iterator<String> lines) throws ModelException {
+        if (Thread.interrupted()) throw new ModelException(ModelException.Kind.CANCELLED, "cancelled");
         try {
             return lines.hasNext() ? lines.next() : null;
         } catch (UncheckedIOException e) {
+            if (Thread.currentThread().isInterrupted() || String.valueOf(e.getMessage()).contains("nterrupt")) {
+                throw new ModelException(ModelException.Kind.CANCELLED, "cancelled");
+            }
             throw new ModelException(ModelException.Kind.CONNECTION, "connection lost in the middle of the reply");
         }
     }

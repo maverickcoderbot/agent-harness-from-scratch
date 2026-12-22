@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.stream.Stream;
 
 /** Anthropic Messages API: POST /v1/messages with stream:true, answer as server-sent events. */
 public class ClaudeClient implements ModelClient {
@@ -29,8 +30,13 @@ public class ClaudeClient implements ModelClient {
 
     @Override
     public Reply chat(List<Message> messages, List<ToolSpec> tools, StreamListener listener) throws ModelException {
-        Iterator<String> lines = Http.postLines(url.resolve("/v1/messages"), body(messages, tools).toString(), timeout,
-                "x-api-key", apiKey, "anthropic-version", API_VERSION);
+        try (Stream<String> stream = Http.postLines(url.resolve("/v1/messages"), body(messages, tools).toString(),
+                timeout, "x-api-key", apiKey, "anthropic-version", API_VERSION)) {
+            return read(stream.iterator(), listener);
+        }
+    }
+
+    private Reply read(Iterator<String> lines, StreamListener listener) throws ModelException {
         StringBuilder text = new StringBuilder();
         List<ToolCall> calls = new ArrayList<>();
         String toolId = null, toolName = null;

@@ -2,14 +2,16 @@ package harness.loop;
 
 import harness.model.Message;
 import harness.model.ModelClient;
+import harness.model.ModelException;
 import harness.model.Reply;
 import harness.model.StreamListener;
 import harness.model.ToolCall;
 import harness.tools.BasicTools;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
-/** Video 1's loop: ask the model, run the tools it wants, feed results back, repeat. */
+/** The loop, done right: explicit stop reasons, turn + token limits, Ctrl-C, tool errors as results. */
 public class AgentLoop {
     static final String SYSTEM = """
             You are a coding assistant working in the current project directory. \
@@ -19,26 +21,67 @@ public class AgentLoop {
 
     private final ModelClient model;
     private final BasicTools tools;
-    private final StreamListener out;
+    private final Limits limits;
+    private final StreamListener stream;
+    private final Consumer<String> log;
+    private volatile boolean cancelled;
+    private volatile Thread runner;
 
-    public AgentLoop(ModelClient model, BasicTools tools, StreamListener out) {
+    public AgentLoop(ModelClient model, BasicTools tools, Limits limits, StreamListener stream, Consumer<String> log) {
         this.model = model;
         this.tools = tools;
-        this.out = out;
+        this.limits = limits;
+        this.stream = stream;
+        this.log = log;
     }
 
-    public void run(String task) throws Exception {
+    /** Called from the Ctrl-C handler: stop at the next safe point. */
+    public void cancel() {
+        cancelled = true;
+        Thread t = runner;
+        if (t != null) t.interrupt();
+    }
+
+    public Result run(String task) {
+        runner = Thread.currentThread();
+        long start = System.currentTimeMillis();
         List<Message> messages = new ArrayList<>(List.of(Message.system(SYSTEM), Message.user(task)));
-        for (int turn = 1; turn <= 25; turn++) {
-            Reply reply = model.chat(messages, tools.specs(), out);
+        int turns = 0, in = 0, out = 0, calls = 0, errors = 0;
+        String last = "";
+        StopReason stop;
+        String detail = "";
+        while (true) {
+            if (cancelled) { stop = StopReason.CANCELLED; break; }
+            if (turns >= limits.maxTurns()) { stop = StopReason.MAX_TURNS; detail = limits.maxTurns() + " turns"; break; }
+            if (in + out >= limits.maxTokens()) { stop = StopReason.BUDGET; detail = String.format("%,d token limit", limits.maxTokens()); break; }
+            Reply reply;
+            try {
+                reply = model.chat(messages, tools.specs(), stream);
+            } catch (ModelException e) {
+                if (e.kind() == ModelException.Kind.CANCELLED || cancelled) { stop = StopReason.CANCELLED; break; }
+                stop = StopReason.ERROR;
+                detail = e.toString();
+                break;
+            }
+            turns++;
+            in += reply.usage().inputTokens();
+            out += reply.usage().outputTokens();
+            last = reply.text();
+            log.accept(String.format("[turn %d: %,d in, %,d out, model stop: %s | total %,d tokens]",
+                    turns, reply.usage().inputTokens(), reply.usage().outputTokens(), reply.stopReason(), in + out));
             messages.add(Message.assistant(reply.text(), reply.toolCalls()));
-            if (!reply.wantsTools()) return;                       // no tool calls -> done
+            if (!reply.wantsTools()) { stop = StopReason.DONE; if (last.isBlank()) detail = "empty answer"; break; }
             for (ToolCall call : reply.toolCalls()) {
-                System.out.println("  -> " + call.name() + " " + call.args());
-                messages.add(Message.toolResult(call, runSafely(call)));
+                calls++;
+                String result = runSafely(call);
+                if (result.startsWith("ERROR")) errors++;
+                log.accept("  -> " + call.name() + " " + call.args() + "  => " + preview(result));
+                messages.add(Message.toolResult(call, result));
             }
         }
-        System.out.println("Stopped: hit max iterations.");
+        runner = null;
+        Thread.interrupted();                       // clear a late Ctrl-C interrupt
+        return new Result(stop, detail, turns, in, out, calls, errors, System.currentTimeMillis() - start, last);
     }
 
     /** A failing tool must not kill the agent: the error goes back to the model as the tool's result. */
@@ -48,5 +91,12 @@ public class AgentLoop {
         } catch (Exception e) {
             return "ERROR: " + e;
         }
+    }
+
+    static String preview(String result) {
+        String first = result.lines().findFirst().orElse("");
+        int lines = (int) result.lines().count();
+        String p = first.length() > 60 ? first.substring(0, 60) + "..." : first;
+        return lines > 1 ? p + " (+" + (lines - 1) + " lines)" : p;
     }
 }
