@@ -1,0 +1,1 @@
+Make MemberImport.parse skip lines that do not have exactly 3 comma-separated fields, and add a test for it in MemberImportTest. Run mvn -q test when done.

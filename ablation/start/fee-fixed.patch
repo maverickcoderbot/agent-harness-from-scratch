@@ -1,0 +1,11 @@
+--- a/src/main/java/library/FeeCalculator.java
++++ b/src/main/java/library/FeeCalculator.java
+@@ -12,7 +12,7 @@ public class FeeCalculator {
+         if (returnedOn.isBefore(dueOn)) {
+             return 0;
+         }
+-        long daysLate = ChronoUnit.DAYS.between(dueOn, returnedOn) + 1;
++        long daysLate = ChronoUnit.DAYS.between(dueOn, returnedOn);
+         return (int) Math.min(daysLate * CENTS_PER_DAY, CAP_CENTS);
+     }
+ }

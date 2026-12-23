@@ -16,6 +16,7 @@ public final class PromptBuilder {
 
     private final Path root;
     private String extra = "";
+    private boolean notes = true;
 
     public PromptBuilder(Path root) { this.root = root; }
 
@@ -25,8 +26,15 @@ public final class PromptBuilder {
         return this;
     }
 
+    /** Part 12 ablation: the fixed instructions only, no AGENT.md and no environment block. */
+    public PromptBuilder withoutProjectNotes() {
+        notes = false;
+        return this;
+    }
+
     public String build() {
         StringBuilder s = new StringBuilder(BASE);
+        if (!notes) return s.append(extra).toString();
         String notes = read(root.resolve("AGENT.md"));
         if (!notes.isBlank()) s.append("\n\n# Project notes (AGENT.md)\n").append(notes.strip());
         s.append("\n\n# Environment\n")

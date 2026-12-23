@@ -110,10 +110,11 @@ public class Main {
                 line -> printer.log(line));
         loop.withTracer(trace);
         if (trace.file() != null) printer.log("[trace -> " + tilde(trace.file()) + "]");
-        if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
+        if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver(o.unattended)));
         if (!o.noHooks) loop.withHooks(Hooks.from(o.config().path("hooks"), Options.installDir(), line -> printer.log(line)));
         String memory = o.noMemory ? "" : MemoryTool.block(here);
-        String system = new PromptBuilder(here).with(memory).build();
+        PromptBuilder prompt = new PromptBuilder(here).with(memory);
+        String system = (o.noAgentMd ? prompt.withoutProjectNotes() : prompt).build();
         loop.withSystem(system);
         if (!memory.isEmpty()) {
             printer.log(String.format("[memory: %d lines, %,d characters from %s]", memory.lines().count() - 1,
@@ -219,7 +220,7 @@ public class Main {
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
-        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory, noHooks, noSubagents, noTrace;
+        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory, noHooks, noSubagents, noTrace, noAgentMd, unattended;
         String trace;
         int subTurns = 15, subTokens = 100_000;
         String message;
@@ -229,7 +230,32 @@ public class Main {
         String descriptions = "precise";
         Integer seed;
 
+        /** Defaults from harness.json first, then the command line (a later flag wins). */
         static Options parse(String[] args) {
+            Options first = parseOnly(args);
+            List<String> all = new ArrayList<>();
+            if (List.of("run", "resume").contains(first.command)) all.addAll(first.configDefaults());
+            all.addAll(List.of(args));
+            return parseOnly(all.toArray(String[]::new));
+        }
+
+        /** "model", "limits", "compaction", "subagents" blocks of harness.json as flags. Missing = built-in default. */
+        List<String> configDefaults() {
+            com.fasterxml.jackson.databind.JsonNode c = config();
+            List<String> f = new ArrayList<>();
+            String[][] map = {{"model", "name", "--model"}, {"model", "num_ctx", "--num-ctx"}, {"model", "backend", "--backend"},
+                    {"limits", "max_turns", "--max-turns"}, {"limits", "max_tokens", "--max-tokens"},
+                    {"limits", "cmd_timeout_seconds", "--cmd-timeout"}, {"compaction", "at", "--compact-at"},
+                    {"compaction", "keep_last", "--keep-last"}, {"subagents", "max_turns", "--sub-max-turns"},
+                    {"subagents", "max_tokens", "--sub-max-tokens"}};
+            for (String[] m : map) {
+                com.fasterxml.jackson.databind.JsonNode v = c.path(m[0]).path(m[1]);
+                if (!v.isMissingNode()) { f.add(m[2]); f.add(v.asText()); }
+            }
+            return f;
+        }
+
+        static Options parseOnly(String[] args) {
             Options o = new Options();
             List<String> rest = new ArrayList<>();
             for (int i = 0; i < args.length; i++) {
@@ -257,6 +283,11 @@ public class Main {
                     case "--no-hooks" -> o.noHooks = true;
                     case "--no-subagents" -> o.noSubagents = true;
                     case "--no-trace" -> o.noTrace = true;
+                    case "--no-agent-md" -> o.noAgentMd = true;
+                    case "--unattended" -> o.unattended = true;
+                    case "--bare" -> {                     // Part 12 ablation: the loop + tools, every other component off
+                        o.noPermissions = o.noHooks = o.noCompaction = o.noSession = o.noMemory = o.noSubagents = o.noAgentMd = true;
+                    }
                     case "--trace" -> o.trace = args[++i];
                     case "--sub-max-turns" -> o.subTurns = Integer.parseInt(args[++i]);
                     case "--sub-max-tokens" -> o.subTokens = Integer.parseInt(args[++i]);
@@ -302,8 +333,8 @@ public class Main {
         /** What this run was started with, for the trace header. */
         String settings() {
             return String.format("model %s | num_ctx %d | max %d turns, %,d tokens | permissions %s | hooks %s | compaction %s | "
-                    + "sub-agents %s | memory %s", modelName != null ? modelName : "qwen3:14b", numCtx, maxTurns, maxTokens,
-                    !noPermissions, !noHooks, !noCompaction, !noSubagents, !noMemory);
+                    + "sub-agents %s | memory %s | AGENT.md %s", modelName != null ? modelName : "qwen3:14b", numCtx, maxTurns, maxTokens,
+                    !noPermissions, !noHooks, !noCompaction, !noSubagents, !noMemory, !noAgentMd);
         }
 
         /** Session files: $HARNESS_HOME/sessions, default ~/.harness/sessions (outside the project). */

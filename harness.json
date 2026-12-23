@@ -1,4 +1,8 @@
 {
+  "model":      {"backend": "ollama", "name": "qwen3:14b", "num_ctx": 16384},
+  "limits":     {"max_turns": 30, "max_tokens": 300000, "cmd_timeout_seconds": 60},
+  "compaction": {"at": 0.75, "keep_last": 6},
+  "subagents":  {"max_turns": 15, "max_tokens": 100000},
   "permissions": {
     "default": "ask",
     "allow": [

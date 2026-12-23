@@ -1,0 +1,1 @@
+README.md says a member may have at most 3 books on loan at the same time. Make LoanService.borrow enforce that (throw IllegalStateException) and add a test for it in LoanServiceTest. Run mvn -q test when done.
