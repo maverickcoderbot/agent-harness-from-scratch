@@ -15,6 +15,8 @@ import harness.perm.Approver;
 import harness.session.MemoryTool;
 import harness.session.Resume;
 import harness.session.SessionStore;
+import harness.trace.TraceReport;
+import harness.trace.Tracer;
 import harness.perm.PermissionPolicy;
 import harness.perm.Permissions;
 import harness.sandbox.ProcessRunner;
@@ -52,6 +54,16 @@ public class Main {
                     System.exit(1);
                 }
             }
+            case "stats", "replay" -> {                            // read a trace back
+                try {
+                    Path f = o.traceFile(o.prompt);
+                    System.out.print(o.command.equals("stats") ? TraceReport.stats(f) : TraceReport.replay(f));
+                    System.exit(0);
+                } catch (IOException e) {
+                    System.err.println("cannot read trace: " + e.getMessage());
+                    System.exit(1);
+                }
+            }
             case "sessions" -> {
                 try {
                     o.sessions().list().forEach(System.out::println);
@@ -63,7 +75,7 @@ public class Main {
             default -> { }
         }
         if (!o.command.equals("chat")) {
-            System.err.println("usage: harness run [options] \"task\" | resume ID [\"message\"] | sessions | remember \"note\" | chat \"prompt\"");
+            System.err.println("usage: harness run [options] \"task\" | resume ID [\"message\"] | sessions | remember \"note\" | stats TRACE | replay TRACE | chat \"prompt\"");
             System.exit(2);
         }
         try {
@@ -88,13 +100,16 @@ public class Main {
         Path here = Path.of("");
         ToolRegistry tools = o.tools();
         TokenBudget budget = o.window() > 0 ? new TokenBudget(o.window(), o.compactAt) : null;
-        SubAgentTool sub = o.noSubagents ? null : new SubAgentTool(() -> new AgentLoop(o.model(),
+        Tracer trace = o.noTrace ? Tracer.NONE : Tracer.to(o.traceFile(null));
+        SubAgentTool sub = o.noSubagents ? null : new SubAgentTool(n -> new AgentLoop(o.model(),
                 ToolRegistry.readOnly(o.workspace()), new Limits(o.subTurns, o.subTokens), StreamListener.NONE,
-                line -> printer.log("   | " + line)).withSystem(SubAgentTool.SYSTEM).withContext(budget, o.compactor(budget)),
-                printer::log);
+                line -> printer.log("   | " + line)).withSystem(SubAgentTool.SYSTEM).withContext(budget, o.compactor(budget))
+                .withTracer(trace.child("sub-" + n)), printer::log);
         if (sub != null) tools.with(sub);
         AgentLoop loop = new AgentLoop(o.model(), tools, new Limits(o.maxTurns, o.maxTokens), printer,
                 line -> printer.log(line));
+        loop.withTracer(trace);
+        if (trace.file() != null) printer.log("[trace -> " + tilde(trace.file()) + "]");
         if (!o.noPermissions) loop.withPermissions(new Permissions(o.policy(), new Approver()));
         if (!o.noHooks) loop.withHooks(Hooks.from(o.config().path("hooks"), Options.installDir(), line -> printer.log(line)));
         String memory = o.noMemory ? "" : MemoryTool.block(here);
@@ -121,6 +136,7 @@ public class Main {
                 printer.log("[session " + w.id + " -> " + tilde(w.file()) + "]");
                 loop.withSession(w);
             }
+            trace.start(o.prompt, o.settings());
             result = loop.run(o.prompt);
         } else {
             SessionStore.Session s;
@@ -203,7 +219,8 @@ public class Main {
     static class Options {
         String command, prompt, backend = "ollama", modelName, url;
         int retries = 4, numCtx = 16384, timeoutSec = 120, maxTurns = 25, maxTokens = 100_000, cmdTimeout = 60;
-        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory, noHooks, noSubagents;
+        boolean toolDemo, noPermissions, noCompaction, noSession, noMemory, noHooks, noSubagents, noTrace;
+        String trace;
         int subTurns = 15, subTokens = 100_000;
         String message;
         double compactAt = 0.75;
@@ -239,6 +256,8 @@ public class Main {
                     case "--no-memory" -> o.noMemory = true;
                     case "--no-hooks" -> o.noHooks = true;
                     case "--no-subagents" -> o.noSubagents = true;
+                    case "--no-trace" -> o.noTrace = true;
+                    case "--trace" -> o.trace = args[++i];
                     case "--sub-max-turns" -> o.subTurns = Integer.parseInt(args[++i]);
                     case "--sub-max-tokens" -> o.subTokens = Integer.parseInt(args[++i]);
                     default -> rest.add(args[i]);
@@ -270,6 +289,21 @@ public class Main {
             } catch (Exception e) {
                 return Path.of("");
             }
+        }
+
+        /** --trace FILE, else $HARNESS_HOME/traces/<start time>.jsonl. Reading (stats/replay): a path or a trace id. */
+        Path traceFile(String given) {
+            Path dir = Path.of(System.getenv().getOrDefault("HARNESS_HOME", System.getProperty("user.home") + "/.harness"), "traces");
+            if (given != null && !given.isEmpty()) return java.nio.file.Files.exists(Path.of(given)) ? Path.of(given) : dir.resolve(given + ".jsonl");
+            if (trace != null) return Path.of(trace);
+            return dir.resolve(java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".jsonl");
+        }
+
+        /** What this run was started with, for the trace header. */
+        String settings() {
+            return String.format("model %s | num_ctx %d | max %d turns, %,d tokens | permissions %s | hooks %s | compaction %s | "
+                    + "sub-agents %s | memory %s", modelName != null ? modelName : "qwen3:14b", numCtx, maxTurns, maxTokens,
+                    !noPermissions, !noHooks, !noCompaction, !noSubagents, !noMemory);
         }
 
         /** Session files: $HARNESS_HOME/sessions, default ~/.harness/sessions (outside the project). */

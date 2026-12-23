@@ -14,6 +14,7 @@ import harness.model.StreamListener;
 import harness.model.ToolCall;
 import harness.perm.Permissions;
 import harness.session.SessionStore;
+import harness.trace.Tracer;
 import harness.tools.ToolRegistry;
 import harness.tools.ToolResult;
 import java.nio.file.Path;
@@ -34,6 +35,7 @@ public class AgentLoop {
     private Compactor compactor;                      // null = never compact (--no-compaction)
     private SessionStore.Writer session;              // null = nothing saved (--no-session)
     private Hooks hooks;                              // null = no hooks (--no-hooks)
+    private Tracer trace = Tracer.NONE;               // Part 11: one JSONL event per model call / tool call / hook
     static final int MAX_STOP_REFUSALS = 3;           // a stop hook that never passes must not loop forever
     private volatile boolean cancelled;
     private volatile Thread runner;
@@ -77,6 +79,11 @@ public class AgentLoop {
         return this;
     }
 
+    public AgentLoop withTracer(Tracer trace) {
+        this.trace = trace;
+        return this;
+    }
+
     /** Called from the Ctrl-C handler: stop at the next safe point. */
     public void cancel() {
         cancelled = true;
@@ -117,9 +124,11 @@ public class AgentLoop {
                         Math.round(budget.compactAt() * 100), budget.window()));
             }
             Reply reply;
+            long m0 = System.currentTimeMillis();
             try {
                 reply = model.chat(messages, tools.specs(), stream);
             } catch (ModelException e) {
+                trace.model(turns + 1, 0, 0, System.currentTimeMillis() - m0, "error: " + e.kind(), 0);
                 if (e.kind() == ModelException.Kind.CANCELLED || cancelled) { stop = StopReason.CANCELLED; break; }
                 if (e.kind() == ModelException.Kind.CONTEXT_FULL && compact("the server refused: " + e.getMessage())) continue;
                 stop = StopReason.ERROR;
@@ -127,6 +136,8 @@ public class AgentLoop {
                 break;
             }
             turns++;
+            trace.model(turns, reply.usage().inputTokens(), reply.usage().outputTokens(), System.currentTimeMillis() - m0,
+                    reply.stopReason(), reply.toolCalls().size());
             in += reply.usage().inputTokens();
             out += reply.usage().outputTokens();
             last = reply.text();
@@ -154,6 +165,7 @@ public class AgentLoop {
         Result r = new Result(stop, detail, turns, in, out, calls, errors, invalid, blocked,
                 compactions, System.currentTimeMillis() - t0, last);
         if (session != null) session.event("stop", r.summary());
+        trace.end(stop.toString(), turns, in, out, r.millis());
         return r;
     }
 
@@ -163,6 +175,7 @@ public class AgentLoop {
         if (refusal != null) {
             blocked++;
             log.accept("  -> " + call.name() + " " + call.args() + "  => " + refusal);
+            trace.tool(turns, call.name(), call.args(), 0, refusal.length(), "blocked: permissions");
             addResult(call, refusal);
             return;
         }
@@ -170,10 +183,14 @@ public class AgentLoop {
         if (pre.blocked()) {
             blocked++;
             log.accept("  -> " + call.name() + " " + call.args() + "  => blocked by a pre_tool hook");
+            trace.tool(turns, call.name(), call.args(), 0, pre.reason().length(), "blocked: pre_tool hook");
             addResult(call, "ERROR: blocked by a pre_tool hook: " + pre.reason());
             return;
         }
+        long t0 = System.currentTimeMillis();
         ToolResult result = tools.call(call);
+        trace.tool(turns, call.name(), call.args(), System.currentTimeMillis() - t0, result.text().length(),
+                result.invalid() ? "invalid" : result.error() ? "error" : "ok");
         if (result.error()) errors++;
         if (result.invalid()) invalid++;
         log.accept("  -> " + call.name() + " " + call.args() + "  => " + preview(result.text()));
@@ -188,14 +205,19 @@ public class AgentLoop {
         if (hooks == null || !hooks.has(event)) return new Hooks.Outcome(false, "");
         ObjectNode in = Json.object().put("tool", call.name()).set("args", call.args());
         if (result != null) in.put("result", result.text()).put("error", result.error());
-        return hooks.run(event, call.name(), in, Path.of(""));
+        long t0 = System.currentTimeMillis();
+        Hooks.Outcome o = hooks.run(event, call.name(), in, Path.of(""));
+        trace.hook(turns, event, call.name(), System.currentTimeMillis() - t0, o.blocked());
+        return o;
     }
 
     /** The model wants to stop. null = let it; otherwise the message that sends it back to work. */
     private String stopRefusal(String lastMessage) {
         if (hooks == null || !hooks.has("stop") || stopRefusals >= MAX_STOP_REFUSALS) return null;
         ObjectNode in = Json.object().put("last_message", lastMessage).put("stop_hook_active", stopRefusals > 0);
+        long t0 = System.currentTimeMillis();
         Hooks.Outcome o = hooks.run("stop", null, in, Path.of(""));
+        trace.hook(turns, "stop", null, System.currentTimeMillis() - t0, o.blocked());
         if (!o.blocked()) return null;
         stopRefusals++;
         return "[stop hook] You are not done yet (" + stopRefusals + " of " + MAX_STOP_REFUSALS + "): " + o.reason();
@@ -238,6 +260,7 @@ public class AgentLoop {
             messages = new ArrayList<>(c.messages());
             if (session != null) session.compacted(messages);
             compactions++;
+            trace.compaction(c.summarized(), c.inputTokens(), c.outputTokens(), c.millis());
             in += c.inputTokens();
             out += c.outputTokens();
             estimateBefore = Math.max(before, 1);

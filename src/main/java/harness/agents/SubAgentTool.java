@@ -10,7 +10,7 @@ import harness.tools.Tool;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
+import java.util.function.IntFunction;
 
 /** The `task` tool: a child AgentLoop with a fresh context and read-only tools. Only its final answer comes back. */
 public class SubAgentTool implements Tool {
@@ -20,11 +20,11 @@ public class SubAgentTool implements Tool {
             a short summary (at most 200 words): the files, methods and line numbers that matter and what each \
             one does. Do not paste whole files.""";
 
-    private final Supplier<AgentLoop> newChild;        // a fresh loop each time: own messages, own tools, own limits
+    private final IntFunction<AgentLoop> newChild;     // a fresh loop each time (n = 1, 2, ...): own messages, tools, limits
     private final Consumer<String> log;
     private final List<Result> runs = new ArrayList<>();
 
-    public SubAgentTool(Supplier<AgentLoop> newChild, Consumer<String> log) {
+    public SubAgentTool(IntFunction<AgentLoop> newChild, Consumer<String> log) {
         this.newChild = newChild;
         this.log = log;
     }
@@ -46,7 +46,7 @@ public class SubAgentTool implements Tool {
     public String run(JsonNode args, Workspace ws) {
         int n = runs.size() + 1;
         log.accept("[sub-agent " + n + ": " + args.get("description").asText() + "]");
-        Result r = newChild.get().run(args.get("prompt").asText());
+        Result r = newChild.apply(n).run(args.get("prompt").asText());
         runs.add(r);
         log.accept("[sub-agent " + n + " " + r.summary().substring(1));
         log.accept("[sub-agent " + n + " answer, " + r.finalText().length() + " characters, goes back to the parent]");

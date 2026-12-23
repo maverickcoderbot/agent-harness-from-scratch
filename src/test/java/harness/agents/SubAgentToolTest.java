@@ -39,7 +39,7 @@ class SubAgentToolTest {
             return m.size() == 2 ? call("read_file", "{\"path\":\"Fees.java\"}")
                     : new Reply("late fees: Fees.lateFee, line 1", List.of(), new Usage(3000, 20), "end");
         };
-        SubAgentTool task = new SubAgentTool(() -> new AgentLoop(child, ToolRegistry.readOnly(ws), new Limits(5, 100_000),
+        SubAgentTool task = new SubAgentTool(n -> new AgentLoop(child, ToolRegistry.readOnly(ws), new Limits(5, 100_000),
                 StreamListener.NONE, s -> {}).withSystem(SubAgentTool.SYSTEM), s -> {});
         List<Message> parentSaw = new ArrayList<>();
         ModelClient parent = (m, t, l) -> {
@@ -62,7 +62,7 @@ class SubAgentToolTest {
     void aChildThatFailsSaysSo(@TempDir Path dir) throws Exception {
         Workspace ws = new Workspace(dir);
         ModelClient looping = (m, t, l) -> call("list_files", "{\"dir\":\".\"}");
-        SubAgentTool task = new SubAgentTool(() -> new AgentLoop(looping, ToolRegistry.readOnly(ws), new Limits(2, 100_000),
+        SubAgentTool task = new SubAgentTool(n -> new AgentLoop(looping, ToolRegistry.readOnly(ws), new Limits(2, 100_000),
                 StreamListener.NONE, s -> {}), s -> {});
         String out = task.run(Json.parse("{\"description\":\"x\",\"prompt\":\"y\"}"), ws);
         assertTrue(out.startsWith("The helper stopped before it finished (MAX_TURNS"), out);
