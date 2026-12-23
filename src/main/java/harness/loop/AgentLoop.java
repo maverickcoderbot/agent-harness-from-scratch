@@ -202,7 +202,7 @@ public class AgentLoop {
     }
 
     private Hooks.Outcome hook(String event, ToolCall call, ToolResult result) {
-        if (hooks == null || !hooks.has(event)) return new Hooks.Outcome(false, "");
+        if (hooks == null || !hooks.matches(event, call.name())) return new Hooks.Outcome(false, "");
         ObjectNode in = Json.object().put("tool", call.name()).set("args", call.args());
         if (result != null) in.put("result", result.text()).put("error", result.error());
         long t0 = System.currentTimeMillis();

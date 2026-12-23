@@ -50,6 +50,11 @@ public final class Hooks {
 
     public boolean has(String event) { return !hooks.getOrDefault(event, List.of()).isEmpty(); }
 
+    /** Would any hook run for this event and tool? (stop: toolName null = all of them) */
+    public boolean matches(String event, String toolName) {
+        return hooks.getOrDefault(event, List.of()).stream().anyMatch(h -> toolName == null || h.match().matcher(toolName).matches());
+    }
+
     /** Runs every hook for this event whose match fits the tool name (stop: all). The first exit 2 wins. */
     public Outcome run(String event, String toolName, ObjectNode input, Path cwd) {
         input.put("event", event).put("cwd", cwd.toAbsolutePath().normalize().toString());
