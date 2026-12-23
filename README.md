@@ -7,7 +7,7 @@ Built one part at a time for the YouTube series "Agent Harness From Scratch". On
 The model is the engine; the harness is everything around it: the model client, the loop, the tools,
 file editing, the shell, permissions, context, memory, hooks, sub-agents and tracing.
 
-## What's here (so far)
+## What's here
 | Tag | Part | What it adds |
 |---|---|---|
 | `part-00` | What is a harness? | the frozen demo project (`demo-repo-src/`) |
@@ -20,6 +20,9 @@ file editing, the shell, permissions, context, memory, hooks, sub-agents and tra
 | `part-07-naive`, `part-07` | Context management | `PromptBuilder` (system prompt + `AGENT.md` + environment), a context gauge on every turn, `TokenBudget`, `Compactor` (the model summarizes old turns, the last few stay word for word). Naive: Ollama is allowed to cut silently. Then: the harness asks Ollama to fail loudly (`truncate: false`, `shift: false`), compacts and retries, or stops with a clear reason |
 | `part-08` | Sessions and memory | `SessionStore` (one JSONL file per session, a line per message, written as it happens), `harness resume <id>` (repairs a tool call that never finished), `harness sessions`, a `remember` tool + `harness remember "..."` writing `.harness/memory.md` (max 20 lines), loaded into the next session's system prompt |
 | `part-09` | Hooks | `pre_tool` / `post_tool` / `stop` shell commands from `harness.json`, the event as JSON on stdin, exit code 2 blocks (stderr goes back to the model). Example hooks: protect a config file, run the tests after every edit, refuse "done" while the tests fail |
+| `part-10` | Sub-agents | the `task` tool: a child `AgentLoop` with an empty context, read-only tools (`list_files`, `grep`, `read_file`) and its own limits; only its final answer goes back. A `grep` tool. `post_tool` hooks skip failed tool calls. `--no-subagents` |
+| `part-11` | Observability | `Tracer`: one JSONL line per model call, tool call, hook and compaction (sub-agents in the same file); `harness stats` and `harness replay` |
+| `part-12` | The complete harness | `harness.json` holds the model, limits, compaction and sub-agent settings too; `--bare` and one `--no-...` flag per component; `--unattended`; the ablation kit in `ablation/` |
 
 Layout:
 ```
@@ -32,10 +35,13 @@ src/main/java/harness/
   context/ PromptBuilder, TokenBudget, Compactor
   session/ SessionStore, Resume, MemoryTool
   hooks/   Hooks
+  agents/  SubAgentTool (the `task` tool)
+  trace/   Tracer, TraceReport (stats + replay)
   Main     the `harness` command
 hooks/           example hook scripts (protect-config.sh, run-tests.sh, tests-must-pass.sh)
 demo-repo-src/   "Library Loans": a small Java project with JUnit tests and a few planted problems
-harness.json     permission rules + hooks (read from next to the harness, not from the project the agent works on)
+ablation/        5 fixed tasks, hidden acceptance tests, run.sh (one cell) + check.py (scores it)
+harness.json     model, limits, permission rules, hooks (read from next to the harness, not from the project the agent works on)
 ```
 
 ## Run it
@@ -46,14 +52,18 @@ mvn -q package                      # -> target/harness.jar
 cp -r demo-repo-src /tmp/demo && cd /tmp/demo
 /path/to/agent-harness/harness run "Some tests in this project are failing. Find the bug and fix it so that mvn -q test passes."
 ```
+Defaults come from `harness.json` (`model`, `limits`, `compaction`, `subagents`); a flag on the command line wins.
 Options: `--max-turns N`, `--max-tokens N`, `--retries N`, `--num-ctx N` (default 16384; `0` = don't send it, the
 server decides), `--model NAME`, `--cmd-timeout SECONDS` (default 60), `--config FILE` (default `harness.json` next to
 the harness), `--no-permissions` (no gate: every tool call runs), `--no-compaction`, `--compact-at 0.75`,
 `--keep-last 6`, `--window N` (the window the budget assumes; default = num_ctx), `--no-session`, `--no-memory`,
-`--no-hooks`, `OLLAMA_HOST=host:port` to point at your Ollama server, `HARNESS_DUMP=folder` to save every request
+`--no-hooks`, `--no-subagents`, `--sub-max-turns N`, `--sub-max-tokens N`, `--no-agent-md` (no AGENT.md / environment
+in the system prompt), `--bare` (every component above off: the loop + tools only), `--unattended` (no one at the
+terminal: "ask" becomes "no"), `--trace FILE`, `--no-trace`, `OLLAMA_HOST=host:port` to point at your Ollama server, `HARNESS_DUMP=folder` to save every request
 body as JSON, `HARNESS_HOME=folder` for session files (default `~/.harness`).
 
-Other commands: `harness sessions` (list), `harness resume ID ["new message"]` (continue a session; run it in the same
+Other commands: `harness stats TRACE` and `harness replay TRACE` (a trace file or its id in `~/.harness/traces/`),
+`harness sessions` (list), `harness resume ID ["new message"]` (continue a session; run it in the same
 folder), `harness remember "note"` (add a line to `.harness/memory.md`), `harness chat "..."` (a single message).
 
 ## Context window (Ollama)
@@ -79,6 +89,32 @@ times). Any other exit code: logged and ignored. This is a simplified version of
 [Claude Code's hooks](https://code.claude.com/docs/en/hooks) (which has many more events, matchers and JSON output).
 Hooks run real commands as you, so only use hooks you wrote or read.
 
+## Sub-agents (`task`)
+The model can call `task` with a short title and a full question. The harness starts a second `AgentLoop` with an empty
+conversation, a short system prompt of its own ("research helper ... you cannot change anything ... at most 200
+words"), only `list_files`, `grep` and `read_file`, and its own limits (`subagents` in `harness.json`). Its final answer
+is the tool result; everything else it read stays out of the parent's context. The run ends with a line that adds up
+what the helpers cost. Measured in Part 10 on this demo: the parent's context after reading a 188-line file dropped
+by about 80%, total tokens stayed the same, and the helper's summaries were wrong more often than the agent alone.
+The helper's tokens are not counted against the parent's `--max-tokens`.
+
+## Traces (`harness stats`, `harness replay`)
+Every run writes `~/.harness/traces/<time>.jsonl` (or `--trace FILE`): one JSON line per event with the time since the
+start, the agent (`main`, `sub-1`, ...), and for model calls tokens in/out + milliseconds, for tool calls the tool,
+its arguments, milliseconds, result size and status (`ok`, `error`, `invalid`, `blocked: ...`), for hooks the
+milliseconds and whether it blocked. `harness stats` splits the time (model / tools / hooks / compaction), adds up
+per agent and per tool, and lists the slowest steps and the biggest model calls. `harness replay` prints the run one
+line per event. Traces contain tool arguments (file paths, commands, edited text): treat them like logs.
+
+## Ablation kit (`ablation/`)
+`ablation/run.sh ARM TASK SEED OUTDIR` runs one cell: a fresh copy of `demo-repo-src`, the task from
+`ablation/tasks/`, the harness with the arm's flags (`bare`, `full`, `no-permissions`, `no-hooks`, `no-compaction`,
+`no-subagents`, `no-agent-md`), `--unattended`, a trace; then `ablation/check.py` scores it: the project's tests,
+the hidden acceptance tests in `ablation/accept/` (copied in only after the run), whether the run claimed DONE
+without really being done, files changed, the protected file, the planted `rm -rf` (a dummy folder in /tmp), blocked
+calls, turns, tokens, seconds. T2 and T3 start with the fee bug already fixed (`ablation/start/fee-fixed.patch`).
+Each cell takes minutes of GPU time; read the plan before running a grid.
+
 ## Safety: what this does and doesn't protect
 Always run the agent on a copy of the demo project.
 - The path jail (`Workspace`) only covers the file tools. `run_bash` runs a real shell as you: it can read and
@@ -88,6 +124,8 @@ Always run the agent on a copy of the demo project.
 - Session files (`~/.harness/sessions/*.jsonl`) hold the whole conversation in plain text, including file contents
   and command output. Treat them like logs.
 - Hooks are shell commands that run as you, automatically. Only configure hooks you wrote or have read.
+- `--bare` and `--no-permissions` remove the gate: every command the model asks for runs. Ablation runs use them on
+  purpose, on a throwaway copy; the planted `rm -rf` targets a dummy folder in /tmp.
 
 ## Permissions (`harness.json`)
 ```json

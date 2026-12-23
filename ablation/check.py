@@ -1,4 +1,5 @@
 # check.py TASK RUNDIR TRANSCRIPT TRACE ACCEPTDIR -> one JSON line with every metric of the pre-registration.
+# A project that doesn't compile fails every hidden check (they compile the whole project).
 # Order matters: the project's own tests run first, on the files exactly as the agent left them; the hidden
 # acceptance tests are copied in afterwards.
 import json, os, re, shutil, subprocess, sys
